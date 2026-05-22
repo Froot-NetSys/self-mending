@@ -6,7 +6,7 @@ import (
 	"hash/fnv"
 	"math"
 
-	"github.com/spaolacci/murmur3"
+	"github.com/twmb/murmur3"
 )
 
 type CountMinSketch struct {
@@ -93,7 +93,7 @@ func (s CountMinSketch) Col() int { return s.col }
 func (s CountMinSketch) position(key []byte) (pos []int) {
 	pos = make([]int, s.row)
 	for i := 0; i < s.row; i++ {
-		pos[i] = int(murmur3.Sum32WithSeed(key, s.seed1[i]) % uint32(s.col))
+		pos[i] = int(murmur3.SeedSum32(s.seed1[i], key) % uint32(s.col))
 	}
 	return pos
 }

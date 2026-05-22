@@ -3,7 +3,7 @@ package self_mending
 import (
 	"errors"
 
-	"github.com/spaolacci/murmur3"
+	"github.com/twmb/murmur3"
 )
 
 const (
@@ -76,7 +76,7 @@ func (s SelfMendingCountMinSketch) SubSketchCol() int { return s.subCol }
 
 func (s SelfMendingCountMinSketch) splitIndex(key string) int {
 	// p(x)= 0  means CMS_1, represented internally by index 0.
-	if murmur3.Sum32WithSeed([]byte(key), s.splitSeed)%2 == 0 {
+	if murmur3.SeedSum32(s.splitSeed, []byte(key))%2 == 0 {
 		return cms1
 	}
 	return cms2

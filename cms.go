@@ -151,9 +151,9 @@ func (s CountMinSketch) EstimateStringSum2(key string) float64 {
 func (s CountMinSketch) cm_l1() float64 {
 	var res float64 = math.MaxFloat64
 	var tmp_sum float64
-	for i := 0; i < CM_ROW_NO; i++ {
+	for i := 0; i < s.row; i++ {
 		tmp_sum = 0
-		for j := 0; j < CM_COL_NO; j++ {
+		for j := 0; j < s.col; j++ {
 			tmp_sum += s.count[i][j]
 		}
 		if res > tmp_sum {
@@ -167,9 +167,9 @@ func (s CountMinSketch) cm_l1() float64 {
 func (s CountMinSketch) cm_l2() float64 {
 	var res float64 = math.MaxFloat64
 	var tmp_sq_sum float64
-	for i := 0; i < CM_ROW_NO; i++ {
+	for i := 0; i < s.row; i++ {
 		tmp_sq_sum = 0
-		for j := 0; j < CM_COL_NO; j++ {
+		for j := 0; j < s.col; j++ {
 			tmp_sq_sum += s.count[i][j] * s.count[i][j]
 		}
 		if res > tmp_sq_sum {

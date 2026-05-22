@@ -90,19 +90,22 @@ func (s CountMinSketch) Row() int { return s.row }
 // Col returns the number of colums
 func (s CountMinSketch) Col() int { return s.col }
 
-func (s CountMinSketch) position(key []byte) (pos []int) {
-	pos = make([]int, s.row)
+// position writes the per-row column index for key into pos[:s.row]. Callers
+// pass a stack-allocated buffer (a [CM_ROW_NO]int array sliced to s.row) so the
+// hot path stays allocation-free; pos must have length >= s.row.
+func (s CountMinSketch) position(key string, pos []int) {
 	for i := 0; i < s.row; i++ {
-		pos[i] = int(murmur3.SeedSum32(s.seed1[i], key) % uint32(s.col))
+		pos[i] = int(murmur3.SeedStringSum32(s.seed1[i], key) % uint32(s.col))
 	}
-	return pos
 }
 
 func (s CountMinSketch) CMProcessing(key string, value float64) {
 	// line_to_udpate := s.line_to_udpate
 	// col_loc := xxhash.Sum64String(key) % uint64(CM_COL_NO)
 	// s.count[line_to_udpate][col_loc] += value // value is 1 for frequency
-	pos := s.position([]byte(key))
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.position(key, pos)
 	for r, c := range pos {
 		cur_count := s.count[r][c]
 		s.count[r][c] += 1
@@ -114,7 +117,9 @@ func (s CountMinSketch) CMProcessing(key string, value float64) {
 }
 
 func (s CountMinSketch) EstimateStringCount(key string) float64 {
-	pos := s.position([]byte(key))
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.position(key, pos)
 	var res float64 = math.MaxFloat64
 	for r, c := range pos {
 		if res > s.count[r][c] {
@@ -125,7 +130,9 @@ func (s CountMinSketch) EstimateStringCount(key string) float64 {
 }
 
 func (s CountMinSketch) EstimateStringSum(key string) float64 {
-	pos := s.position([]byte(key))
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.position(key, pos)
 	idx := 0
 	var res float64 = math.MaxFloat64
 	for r, c := range pos {
@@ -138,7 +145,9 @@ func (s CountMinSketch) EstimateStringSum(key string) float64 {
 }
 
 func (s CountMinSketch) EstimateStringSum2(key string) float64 {
-	pos := s.position([]byte(key))
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.position(key, pos)
 	var res float64 = math.MaxFloat64
 	for r, c := range pos {
 		if res > s.sum2[r][c] {

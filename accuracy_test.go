@@ -35,10 +35,10 @@ type zipfParams struct {
 
 func defaultZipfParams() zipfParams {
 	return zipfParams{
-		n:       envInt("ZIPF_N", 1_000_000),
-		support: envInt("ZIPF_SUPPORT", 10_000),
+		n:       envInt("ZIPF_N", 5_000_000),
+		support: envInt("ZIPF_SUPPORT", 5_000_000),
 		s:       envFloat("ZIPF_S", 1.1),
-		seed:    int64(envInt("ZIPF_SEED", 42)),
+		seed:    int64(envInt("ZIPF_SEED", 21)),
 	}
 }
 
@@ -159,14 +159,34 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	}
 	truth := make([]uint64, p.support)
 	distinct := 0
+
+	var actualOverSum, actualSamples [2]float64
+	var totalActualOverSum float64
+	var totalActualSamples float64
 	for i := 0; i < p.n; i++ {
 		k := z.Uint64()
+		key := keys[k]
+
 		if truth[k] == 0 {
 			distinct++
 		}
+
+		idx := sm.splitIndex(key)
+
 		truth[k]++
-		plain.CMProcessing(keys[k], 1)
-		sm.SelfMendingCMProcessing(keys[k], 1)
+		plain.CMProcessing(key, 1)
+		sm.SelfMendingCMProcessing(key, 1)
+
+		actualOver := sm.EstimateStringCount(key) - float64(truth[k])
+		if actualOver < 0 {
+			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
+		}
+
+		actualOverSum[idx] += actualOver
+		actualSamples[idx]++
+		totalActualOverSum += actualOver
+		totalActualSamples++
+		//end-try
 	}
 
 	t.Logf("Zipf workload: n=%d support=%d s=%.2f seed=%d -> %d distinct keys observed",
@@ -197,35 +217,34 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	// Self-measurement validation. AvgUnseenError(j) is the sketch's own
 	// estimate of sub-sketch j's collision error, sampled per insertion using
 	// keys that belong to the *other* sub-sketch. Compare it against the actual
-	// over-count (est - truth) on the keys that actually reside in sub-sketch j,
-	// frequency-weighted to match the per-insertion sampling.
-	var sumOver, weight [2]float64
-	for k := range keys {
-		tc := truth[k]
-		if tc == 0 {
-			continue
-		}
-		idx := sm.splitIndex(keys[k])
-		over := sm.EstimateStringCount(keys[k]) - float64(tc)
-		sumOver[idx] += over * float64(tc)
-		weight[idx] += float64(tc)
-	}
-	t.Logf("self-measurement (unseen error vs actual collision over-count):")
+	// errors average on the keys that actually reside in sub-sketch j
+
+	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
+
+	var totalSelf float64
 	for j := 0; j < 2; j++ {
 		var actual float64
-		if weight[j] > 0 {
-			actual = sumOver[j] / weight[j]
+		if actualSamples[j] > 0 {
+			actual = actualOverSum[j] / actualSamples[j]
 		}
+
 		self := sm.AvgUnseenError(j)
+		totalSelf += self * (actualSamples[j] / totalActualSamples)
+
 		if self < 0 {
 			t.Errorf("sub-sketch %d: self-measured unseen error %.3f < 0", j, self)
 		}
 		if actual < 0 {
-			t.Errorf("sub-sketch %d: actual over-count %.3f < 0 (underestimate?)", j, actual)
+			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actual)
 		}
-		t.Logf("  sub-sketch %d: self-measured=%.3f  actual(freq-weighted)=%.3f  unseen-samples=%d",
-			j, self, actual, unseenSamples(sm, j))
+
+		t.Logf("  sub-sketch %d: self-measured=%.3f  actual(per-insertion)=%.3f  unseen-samples=%d actual-samples=%.0f",
+			j, self, actual, unseenSamples(sm, j), actualSamples[j])
 	}
+
+	totalActual := totalActualOverSum / totalActualSamples
+	t.Logf("self-measurement total=%.3f   actual total=%.3f", totalSelf, totalActual)
+
 }
 
 // unseenSamples reports the per-sub-sketch unseen-error sample count.

@@ -20,6 +20,8 @@ type SelfMendingCountMinSketch struct {
 
 	unseenSum     [2]float64
 	unseenSamples [2]uint64
+
+	weightedUnseenAvg [2]float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -91,6 +93,14 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	unseenError := s.cm[other].EstimateStringCount(key)
 	s.unseenSum[other] += unseenError
 	s.unseenSamples[other]++
+
+	const alpha = 0.01
+	if s.unseenSamples[other] == 1 {
+		s.weightedUnseenAvg[other] = unseenError
+	} else {
+		s.weightedUnseenAvg[other] =
+			alpha*unseenError + (1-alpha)*s.weightedUnseenAvg[other]
+	}
 }
 
 func (s SelfMendingCountMinSketch) EstimateStringCount(key string) float64 {
@@ -123,6 +133,15 @@ func (s SelfMendingCountMinSketch) AvgUnseenError(sketchIndex int) float64 {
 	return s.unseenSum[sketchIndex] / float64(s.unseenSamples[sketchIndex])
 }
 
+func (s SelfMendingCountMinSketch) WeightedMovingAvgUnseenError(sketchIndex int) float64 {
+	if sketchIndex != cms1 && sketchIndex != cms2 {
+		return 0
+	}
+	if s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+	return s.weightedUnseenAvg[sketchIndex]
+}
 func (s SelfMendingCountMinSketch) AvgUnseenErrorCMS1() float64 {
 	return s.AvgUnseenError(cms1)
 }

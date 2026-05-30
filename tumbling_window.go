@@ -1,0 +1,464 @@
+package self_mending
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+)
+
+// This file implements a tumbling-window framework on top of the
+// SelfMendingCountMinSketch. Prometheus-style samples (a (t, val) pair belonging
+// to a time series identified by a seriesID string) are bucketed into
+// fixed-size, non-overlapping ("tumbling") windows by their timestamp t.
+//
+// Each window owns a *fresh* SelfMendingCountMinSketch. As samples arrive they
+// are inserted into the current window's sketch. When a sample crosses the
+// window boundary the current window is closed and a new one is opened. The new
+// window's width (col) is chosen by an AdaptPolicy from the *self-error
+// estimate* (the unseen-error signal) measured on the window that just closed:
+// a window that collided a lot gets more columns next time, one that was very
+// clean gets fewer. row, the hash seeds and the split seed stay fixed so
+// successive windows remain comparable.
+//
+// Closed windows are retained in a per-series ring buffer (Retain windows) so
+// recent history stays queryable; evicted windows return their backing arrays
+// to the pool via FreeCountSketch.
+
+// LatePolicy decides what happens to a sample whose timestamp falls before the
+// current (most recent) window for its series.
+type LatePolicy int
+
+const (
+	// LateDrop silently drops late/out-of-order samples (default). The drop is
+	// counted and exposed via TumblingWindowManager.DroppedLate.
+	LateDrop LatePolicy = iota
+	// LateError makes Insert return an error on a late sample.
+	LateError
+)
+
+// KeyFunc maps a sample to the string key inserted into the window's sketch.
+// The default (defaultKeyFunc) formats val, so the sketch estimates the
+// value-frequency distribution within the window (the typical promsketch use).
+type KeyFunc func(seriesID string, t int64, val float64) string
+
+func defaultKeyFunc(_ string, _ int64, val float64) string {
+	return strconv.FormatFloat(val, 'g', -1, 64)
+}
+
+// WindowStats is the snapshot handed to an AdaptPolicy when a window closes.
+// AvgUnseenError / WeightedUnseenError are the sample-count-weighted blend of
+// the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
+type WindowStats struct {
+	Index               int64
+	Col                 int
+	Row                 int
+	Samples             uint64
+	AvgUnseenError      float64
+	WeightedUnseenError float64
+}
+
+// AdaptPolicy chooses the width (col) of the next window from the stats of the
+// window that just closed. The returned value is normalized (forced even,
+// clamped to [MinCol, MaxCol]) by the framework, so a policy may return any
+// positive int.
+type AdaptPolicy interface {
+	NextCol(prev WindowStats) int
+}
+
+// targetErrController is the default AdaptPolicy: a simple multiplicative
+// controller that keeps the window's weighted unseen error near target. Above
+// target it grows col by growFactor; well below target (< target*shrinkBand) it
+// halves col; otherwise it holds.
+type targetErrController struct {
+	target     float64
+	growFactor float64
+	shrinkBand float64
+}
+
+func (c targetErrController) NextCol(prev WindowStats) int {
+	col := prev.Col
+	switch {
+	case prev.Samples == 0:
+		// No signal from an empty window: keep the same width.
+	case prev.WeightedUnseenError > c.target:
+		col = int(float64(col) * c.growFactor)
+	case prev.WeightedUnseenError < c.target*c.shrinkBand:
+		col = col / 2
+	}
+	return col
+}
+
+// TumblingConfig configures a TumblingWindowManager. WindowSize and the
+// timestamps share the same unit (Prometheus uses milliseconds).
+type TumblingConfig struct {
+	WindowSize int64 // window length in timestamp units; must be > 0
+	Origin     int64 // alignment epoch; windowIndex = floor((t-Origin)/WindowSize)
+
+	Row       int      // fixed number of hash rows per sub-sketch
+	Seed1     []uint32 // row hash seeds; len must be >= min(Row, CM_ROW_NO)
+	SplitSeed uint32   // seed routing keys between the two sub-sketches
+
+	InitCol int // even width of the first window (per series); must be > 0
+	MinCol  int // lower clamp for adapted width (default 2)
+	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
+
+	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
+
+	Retain int // number of closed windows kept queryable per series (>= 0)
+
+	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
+	Adapt      AdaptPolicy // nil => default target-error width controller
+	LatePolicy LatePolicy  // behaviour for late samples (default LateDrop)
+}
+
+// TumblingWindow is a single [start, end) bucket owning one self-mending sketch.
+type TumblingWindow struct {
+	index   int64
+	start   int64
+	end     int64
+	cms     SelfMendingCountMinSketch
+	samples uint64
+	closed  bool
+}
+
+// Index returns the window's index relative to Origin.
+func (w *TumblingWindow) Index() int64 { return w.index }
+
+// Start returns the inclusive lower bound of the window.
+func (w *TumblingWindow) Start() int64 { return w.start }
+
+// End returns the exclusive upper bound of the window.
+func (w *TumblingWindow) End() int64 { return w.end }
+
+// Samples returns how many samples were inserted into the window.
+func (w *TumblingWindow) Samples() uint64 { return w.samples }
+
+func (w *TumblingWindow) insert(key string, val float64) {
+	w.cms.SelfMendingCMProcessing(key, val)
+	w.samples++
+}
+
+// EstimateCount returns the sketch count estimate for key in this window.
+func (w *TumblingWindow) EstimateCount(key string) float64 {
+	return w.cms.EstimateStringCount(key)
+}
+
+// EstimateSum returns the sketch sum estimate for key in this window.
+func (w *TumblingWindow) EstimateSum(key string) float64 {
+	return w.cms.EstimateStringSum(key)
+}
+
+// EstimateSum2 returns the sketch sum-of-squares estimate for key in this window.
+func (w *TumblingWindow) EstimateSum2(key string) float64 {
+	return w.cms.EstimateStringSum2(key)
+}
+
+// stats blends the two sub-sketches' unseen-error estimates, weighting each by
+// the number of unseen-error samples it accumulated.
+func (w *TumblingWindow) stats() WindowStats {
+	n1 := w.cms.UnseenSamplesCMS1()
+	n2 := w.cms.UnseenSamplesCMS2()
+	n := n1 + n2
+
+	var avg, wavg float64
+	if n > 0 {
+		f1, f2, fn := float64(n1), float64(n2), float64(n)
+		avg = (w.cms.AvgUnseenError(cms1)*f1 + w.cms.AvgUnseenError(cms2)*f2) / fn
+		wavg = (w.cms.WeightedMovingAvgUnseenError(cms1)*f1 +
+			w.cms.WeightedMovingAvgUnseenError(cms2)*f2) / fn
+	}
+
+	return WindowStats{
+		Index:               w.index,
+		Col:                 w.cms.SubSketchCol() * 2,
+		Row:                 w.cms.Row(),
+		Samples:             w.samples,
+		AvgUnseenError:      avg,
+		WeightedUnseenError: wavg,
+	}
+}
+
+func (w *TumblingWindow) free() error {
+	return w.cms.FreeCountSketch()
+}
+
+// WindowedSeries holds the tumbling-window state for one time series.
+type WindowedSeries struct {
+	seriesID    string
+	cfg         *TumblingConfig
+	cur         *TumblingWindow
+	closed      []*TumblingWindow // ring buffer, len <= cfg.Retain
+	nextCol     int               // adapted width for the next window to open
+	droppedLate uint64
+}
+
+func (s *WindowedSeries) windowIndex(t int64) int64 {
+	d := t - s.cfg.Origin
+	idx := d / s.cfg.WindowSize
+	// Go integer division truncates toward zero; floor for t < Origin.
+	if d < 0 && d%s.cfg.WindowSize != 0 {
+		idx--
+	}
+	return idx
+}
+
+func (s *WindowedSeries) openWindow(index int64, col int) error {
+	col = normalizeCol(col, s.cfg)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed)
+	if err != nil {
+		return err
+	}
+	start := s.cfg.Origin + index*s.cfg.WindowSize
+	s.cur = &TumblingWindow{
+		index: index,
+		start: start,
+		end:   start + s.cfg.WindowSize,
+		cms:   cms,
+	}
+	return nil
+}
+
+// closeCurrent finalizes s.cur: it derives the next window's width from the
+// self-error estimate, then pushes the window onto the retention ring (evicting
+// and freeing the oldest beyond Retain).
+func (s *WindowedSeries) closeCurrent() {
+	if s.cur == nil {
+		return
+	}
+	s.cur.closed = true
+	s.nextCol = s.cfg.Adapt.NextCol(s.cur.stats())
+
+	s.closed = append(s.closed, s.cur)
+	for len(s.closed) > s.cfg.Retain {
+		old := s.closed[0]
+		s.closed = s.closed[1:]
+		_ = old.free()
+	}
+	s.cur = nil
+}
+
+func (s *WindowedSeries) insert(t int64, val float64) error {
+	idx := s.windowIndex(t)
+
+	switch {
+	case s.cur == nil:
+		col := s.cfg.InitCol
+		if s.nextCol != 0 {
+			col = s.nextCol
+		}
+		if err := s.openWindow(idx, col); err != nil {
+			return err
+		}
+	case idx > s.cur.index:
+		s.closeCurrent()
+		col := s.nextCol
+		if col == 0 {
+			col = s.cfg.InitCol
+		}
+		if err := s.openWindow(idx, col); err != nil {
+			return err
+		}
+	case idx < s.cur.index:
+		s.droppedLate++
+		if s.cfg.LatePolicy == LateError {
+			return fmt.Errorf("tumbling: late sample t=%d for series %q (current window index %d)", t, s.seriesID, s.cur.index)
+		}
+		return nil
+	}
+
+	key := s.cfg.Key(s.seriesID, t, val)
+	s.cur.insert(key, val)
+	return nil
+}
+
+func (s *WindowedSeries) windowAt(t int64) *TumblingWindow {
+	if s.cur != nil && t >= s.cur.start && t < s.cur.end {
+		return s.cur
+	}
+	for _, w := range s.closed {
+		if t >= w.start && t < w.end {
+			return w
+		}
+	}
+	return nil
+}
+
+// TumblingWindowManager is the top-level entry point: it routes incoming
+// samples to per-series tumbling windows and answers queries against them.
+type TumblingWindowManager struct {
+	cfg    TumblingConfig
+	series map[string]*WindowedSeries
+}
+
+// NewTumblingWindowManager validates cfg, fills in defaults and returns a ready
+// manager.
+func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error) {
+	if cfg.WindowSize <= 0 {
+		return nil, errors.New("TumblingWindowManager: WindowSize must be positive")
+	}
+	if cfg.Row <= 0 {
+		return nil, errors.New("TumblingWindowManager: Row must be positive")
+	}
+
+	effRow := cfg.Row
+	if effRow > CM_ROW_NO {
+		effRow = CM_ROW_NO
+	}
+	if len(cfg.Seed1) < effRow {
+		return nil, fmt.Errorf("TumblingWindowManager: need at least %d row hash seeds, got %d", effRow, len(cfg.Seed1))
+	}
+
+	if cfg.InitCol <= 0 {
+		return nil, errors.New("TumblingWindowManager: InitCol must be positive")
+	}
+
+	// Width clamps: defaults and evenness.
+	if cfg.MinCol <= 0 {
+		cfg.MinCol = 2
+	}
+	if cfg.MinCol < 2 {
+		cfg.MinCol = 2
+	}
+	if cfg.MinCol%2 != 0 {
+		cfg.MinCol++
+	}
+	if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
+		cfg.MaxCol = 2 * CM_COL_NO
+	}
+	if cfg.MaxCol%2 != 0 {
+		cfg.MaxCol--
+	}
+	if cfg.MinCol > cfg.MaxCol {
+		return nil, fmt.Errorf("TumblingWindowManager: MinCol (%d) exceeds MaxCol (%d)", cfg.MinCol, cfg.MaxCol)
+	}
+
+	if cfg.Retain < 0 {
+		cfg.Retain = 0
+	}
+	if cfg.TargetError <= 0 {
+		cfg.TargetError = 1.0
+	}
+	if cfg.Key == nil {
+		cfg.Key = defaultKeyFunc
+	}
+	if cfg.Adapt == nil {
+		cfg.Adapt = targetErrController{
+			target:     cfg.TargetError,
+			growFactor: 2,
+			shrinkBand: 0.25,
+		}
+	}
+
+	return &TumblingWindowManager{
+		cfg:    cfg,
+		series: make(map[string]*WindowedSeries),
+	}, nil
+}
+
+func (m *TumblingWindowManager) seriesFor(seriesID string) *WindowedSeries {
+	s := m.series[seriesID]
+	if s == nil {
+		s = &WindowedSeries{seriesID: seriesID, cfg: &m.cfg}
+		m.series[seriesID] = s
+	}
+	return s
+}
+
+// Insert ingests a Prometheus sample (t, val) for the time series seriesID,
+// routing it to the appropriate tumbling window (creating series/windows as
+// needed). Late samples are handled per cfg.LatePolicy.
+func (m *TumblingWindowManager) Insert(seriesID string, t int64, val float64) error {
+	return m.seriesFor(seriesID).insert(t, val)
+}
+
+// CurrentWindow returns the open window for seriesID, or false if the series
+// has no open window yet.
+func (m *TumblingWindowManager) CurrentWindow(seriesID string) (*TumblingWindow, bool) {
+	s := m.series[seriesID]
+	if s == nil || s.cur == nil {
+		return nil, false
+	}
+	return s.cur, true
+}
+
+// EstimateCount returns the count estimate for key in seriesID's current window.
+func (m *TumblingWindowManager) EstimateCount(seriesID, key string) (float64, bool) {
+	w, ok := m.CurrentWindow(seriesID)
+	if !ok {
+		return 0, false
+	}
+	return w.EstimateCount(key), true
+}
+
+// EstimateCountAt returns the count estimate for key in the window of seriesID
+// that contains timestamp t (current or any retained closed window).
+func (m *TumblingWindowManager) EstimateCountAt(seriesID, key string, t int64) (float64, bool) {
+	s := m.series[seriesID]
+	if s == nil {
+		return 0, false
+	}
+	w := s.windowAt(t)
+	if w == nil {
+		return 0, false
+	}
+	return w.EstimateCount(key), true
+}
+
+// WindowStatsAt returns the self-error stats of the window of seriesID
+// containing timestamp t.
+func (m *TumblingWindowManager) WindowStatsAt(seriesID string, t int64) (WindowStats, bool) {
+	s := m.series[seriesID]
+	if s == nil {
+		return WindowStats{}, false
+	}
+	w := s.windowAt(t)
+	if w == nil {
+		return WindowStats{}, false
+	}
+	return w.stats(), true
+}
+
+// DroppedLate returns how many late samples have been dropped for seriesID.
+func (m *TumblingWindowManager) DroppedLate(seriesID string) uint64 {
+	s := m.series[seriesID]
+	if s == nil {
+		return 0
+	}
+	return s.droppedLate
+}
+
+// Free releases the backing arrays of every window across all series back to
+// the pool. The manager must not be used after Free.
+func (m *TumblingWindowManager) Free() error {
+	var firstErr error
+	for _, s := range m.series {
+		if s.cur != nil {
+			if err := s.cur.free(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		for _, w := range s.closed {
+			if err := w.free(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// normalizeCol forces col even and clamps it to [MinCol, MaxCol].
+func normalizeCol(col int, cfg *TumblingConfig) int {
+	if col < cfg.MinCol {
+		col = cfg.MinCol
+	}
+	if col > cfg.MaxCol {
+		col = cfg.MaxCol
+	}
+	if col%2 != 0 {
+		col++
+	}
+	if col > cfg.MaxCol {
+		col -= 2
+	}
+	return col
+}

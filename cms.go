@@ -99,21 +99,34 @@ func (s CountMinSketch) position(key string, pos []int) {
 	}
 }
 
-func (s CountMinSketch) CMProcessing(key string, value float64) {
-	// line_to_udpate := s.line_to_udpate
-	// col_loc := xxhash.Sum64String(key) % uint64(CM_COL_NO)
-	// s.count[line_to_udpate][col_loc] += value // value is 1 for frequency
-	var posBuf [CM_ROW_NO]int
-	pos := posBuf[:s.row]
-	s.position(key, pos)
-	for r, c := range pos {
-		cur_count := s.count[r][c]
+func (s CountMinSketch) cmProcessingAtPositions(pos []int, value float64) {
+	for r := 0; r < s.row; r++ {
+		c := pos[r]
+		curCount := s.count[r][c]
+
 		s.count[r][c] += 1
 		s.sum[r][c] += value
 		s.sum2[r][c] += value * value
-		s.l2[r] += s.count[r][c]*s.count[r][c] - cur_count*cur_count
-		s.l1[r] += s.count[r][c] - cur_count
+		s.l2[r] += s.count[r][c]*s.count[r][c] - curCount*curCount
+		s.l1[r] += s.count[r][c] - curCount
 	}
+}
+
+func (s CountMinSketch) CMProcessing(key string, value float64) {
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.position(key, pos)
+
+	s.cmProcessingAtPositions(pos, value)
+}
+
+func (s CountMinSketch) CMProcessingWithHashResults(key string, value float64) []int {
+	pos := make([]int, s.row)
+	s.position(key, pos)
+
+	s.cmProcessingAtPositions(pos, value)
+
+	return pos
 }
 
 func (s CountMinSketch) EstimateStringCount(key string) float64 {
@@ -122,6 +135,23 @@ func (s CountMinSketch) EstimateStringCount(key string) float64 {
 	s.position(key, pos)
 	var res float64 = math.MaxFloat64
 	for r, c := range pos {
+		if res > s.count[r][c] {
+			res = s.count[r][c]
+		}
+	}
+	return res
+}
+
+func (s CountMinSketch) EstimateStringCountWithHashResults(key string, pos []int) float64 {
+	if len(pos) < s.row {
+		var posBuf [CM_ROW_NO]int
+		pos = posBuf[:s.row]
+		s.position(key, pos)
+	}
+
+	var res float64 = math.MaxFloat64
+	for r := 0; r < s.row; r++ {
+		c := pos[r]
 		if res > s.count[r][c] {
 			res = s.count[r][c]
 		}

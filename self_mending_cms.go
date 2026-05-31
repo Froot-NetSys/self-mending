@@ -88,9 +88,9 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	idx := s.splitIndex(key)
 	other := 1 - idx
 
-	s.cm[idx].CMProcessing(key, value)
-
-	unseenError := s.cm[other].EstimateStringCount(key)
+	// s.cm[idx].CMProcessing(key, value)
+	pos := s.cm[idx].CMProcessingWithHashResults(key, value)
+	unseenError := s.cm[other].EstimateStringCountWithHashResults(key, pos)
 	s.unseenSum[other] += unseenError
 	s.unseenSamples[other]++
 

@@ -27,18 +27,20 @@ import (
 //	ZIPF_N=10000000 ZIPF_SUPPORT=100000 go test -run Zipf -v
 
 type zipfParams struct {
-	n       int     // stream length (number of inserts)
-	support int     // distinct-key universe size (Zipf support)
-	s       float64 // Zipf exponent / skew; must be > 1 for math/rand
-	seed    int64
+	n           int     // stream length (number of inserts)
+	support     int     // distinct-key universe size (Zipf support)
+	s           float64 // Zipf exponent / skew; must be > 1 for math/rand
+	seed        int64
+	subSketches int
 }
 
 func defaultZipfParams() zipfParams {
 	return zipfParams{
-		n:       envInt("ZIPF_N", 5_000_000),
-		support: envInt("ZIPF_SUPPORT", 5_000_000),
-		s:       envFloat("ZIPF_S", 1.1),
-		seed:    int64(envInt("ZIPF_SEED", 21)),
+		n:           envInt("ZIPF_N", 5_000_000),
+		support:     envInt("ZIPF_SUPPORT", 5_000_000),
+		s:           envFloat("ZIPF_S", 1.1),
+		seed:        int64(envInt("ZIPF_SEED", 21)),
+		subSketches: envInt("SELF_MENDING_SUB_SKETCHES", 4),
 	}
 }
 
@@ -134,9 +136,21 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	if p.support < 2 || p.n < 1 {
 		t.Fatalf("need support >= 2 and n >= 1 (got support=%d n=%d)", p.support, p.n)
 	}
+	if p.subSketches < 2 {
+		t.Fatalf("need at least 2 sub-sketches (got %d)", p.subSketches)
+	}
+	if CM_COL_NO%p.subSketches != 0 {
+		t.Fatalf("CM_COL_NO=%d must be divisible by sub-sketches=%d", CM_COL_NO, p.subSketches)
+	}
 
 	seeds := testSeeds(CM_ROW_NO)
-	sm, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, benchSplit)
+	sm, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+		CM_ROW_NO,
+		CM_COL_NO,
+		p.subSketches,
+		seeds,
+		benchSplit,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +174,13 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	truth := make([]uint64, p.support)
 	distinct := 0
 
-	var actualOverSum, actualSamples [2]float64
+	actualOverSum := make([]float64, p.subSketches)
+	actualSamples := make([]float64, p.subSketches)
 	var totalActualOverSum float64
 	var totalActualSamples float64
 
 	const actualEWMAAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
-	var actualEWMA [2]float64
+	actualEWMA := make([]float64, p.subSketches)
 	for i := 0; i < p.n; i++ {
 		k := z.Uint64()
 		key := keys[k]
@@ -199,8 +214,8 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	t.Logf("Zipf workload: n=%d support=%d s=%.2f seed=%d -> %d distinct keys observed",
 		p.n, p.support, p.s, p.seed, distinct)
-	t.Logf("sketch: row=%d col=%d (self-mending = 2 sub-sketches of %d cols); load = distinct/col = %.2f",
-		CM_ROW_NO, CM_COL_NO, CM_COL_NO/2, float64(distinct)/float64(CM_COL_NO))
+	t.Logf("sketch: row=%d col=%d (self-mending = %d sub-sketches of %d cols); load = distinct/col = %.2f",
+		CM_ROW_NO, CM_COL_NO, p.subSketches, CM_COL_NO/p.subSketches, float64(distinct)/float64(CM_COL_NO))
 
 	// Accuracy over all observed keys, then over heavy hitters only.
 	for _, minCount := range []uint64{0, 100} {
@@ -230,7 +245,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
 
 	var totalSelf float64
-	for j := 0; j < 2; j++ {
+	for j := 0; j < p.subSketches; j++ {
 		var actual float64
 		if actualSamples[j] > 0 {
 			actual = actualOverSum[j] / actualSamples[j]
@@ -257,8 +272,5 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 // unseenSamples reports the per-sub-sketch unseen-error sample count.
 func unseenSamples(sm SelfMendingCountMinSketch, j int) uint64 {
-	if j == cms1 {
-		return sm.UnseenSamplesCMS1()
-	}
-	return sm.UnseenSamplesCMS2()
+	return sm.UnseenSamples(j)
 }

@@ -233,6 +233,56 @@ func TestAdaptShrinksWhenClean(t *testing.T) {
 	}
 }
 
+// TestProportionalControllerFactor checks the dynamic grow/shrink factor: above
+// target the next width is roughly col*(error/target), below target it shrinks
+// by the same ratio, and an empty/zero-target window holds.
+func TestProportionalControllerFactor(t *testing.T) {
+	c := proportionalErrController{target: 2.0, minFactor: 0.1, maxFactor: 10}
+	cases := []struct {
+		name string
+		prev WindowStats
+		want int
+	}{
+		{"grow 2x", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 4.0}, 200},
+		{"shrink half", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 1.0}, 50},
+		{"hold at target", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 2.0}, 100},
+		{"clamp max", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 1000}, 1000},
+		{"clamp min", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 0}, 10},
+		{"empty holds", WindowStats{Col: 100, Samples: 0, WeightedUnseenError: 999}, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.NextCol(tc.prev); got != tc.want {
+				t.Errorf("NextCol = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestProportionalControllerAdapts wires the proportional controller into a
+// manager and confirms a high-collision window widens the next one.
+func TestProportionalControllerAdapts(t *testing.T) {
+	cfg := baseConfig()
+	cfg.InitCol = 8
+	cfg.MaxCol = 4096
+	cfg.TargetError = 1.0
+	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
+	m := newManager(t, cfg)
+
+	for i := 0; i < 2000; i++ {
+		if err := m.Insert("s", 0, float64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Insert("s", 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := m.CurrentWindow("s")
+	if cur.stats().Col <= cfg.InitCol {
+		t.Fatalf("expected widened next window (>%d), got %d", cfg.InitCol, cur.stats().Col)
+	}
+}
+
 func TestNormalizeCol(t *testing.T) {
 	cfg := &TumblingConfig{MinCol: 4, MaxCol: 100}
 	cases := []struct{ in, want int }{

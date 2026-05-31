@@ -88,6 +88,53 @@ func (c targetErrController) NextCol(prev WindowStats) int {
 	return col
 }
 
+// proportionalErrController is an AdaptPolicy that scales col by the ratio of
+// the measured weighted unseen error to target. Above target the ratio exceeds
+// 1, so col grows (a dynamic grow-factor of unseenError/target); below target
+// the ratio is < 1, so col shrinks by that same factor. The further the error
+// is from target, the more aggressively the width is corrected, so a single
+// window can recover from a large miss instead of stepping by a fixed factor.
+//
+// The factor is clamped to [minFactor, maxFactor] so a wildly off-target window
+// (or a tiny error producing a near-zero ratio) can't collapse or explode the
+// width in one step; the framework still clamps the result to [MinCol, MaxCol].
+type proportionalErrController struct {
+	target    float64
+	minFactor float64
+	maxFactor float64
+}
+
+func (c proportionalErrController) NextCol(prev WindowStats) int {
+	col := prev.Col
+	if prev.Samples == 0 || c.target <= 0 {
+		// No signal from an empty window (or no target): keep the same width.
+		return col
+	}
+	factor := prev.WeightedUnseenError / c.target
+	if factor < c.minFactor {
+		factor = c.minFactor
+	}
+	if factor > c.maxFactor {
+		factor = c.maxFactor
+	}
+	return int(float64(col) * factor)
+}
+
+// NewProportionalErrController returns an AdaptPolicy that sizes the next
+// window by scaling its width by weightedUnseenError/target: it grows when the
+// error is above target and shrinks when below, by exactly that ratio. target
+// must be > 0. minFactor/maxFactor bound the per-window multiplier; pass <= 0
+// for either to use the defaults (0.25 and 4).
+func NewProportionalErrController(target, minFactor, maxFactor float64) AdaptPolicy {
+	if minFactor <= 0 {
+		minFactor = 0.25
+	}
+	if maxFactor <= 0 {
+		maxFactor = 4
+	}
+	return proportionalErrController{target: target, minFactor: minFactor, maxFactor: maxFactor}
+}
+
 // TumblingConfig configures a TumblingWindowManager. WindowSize and the
 // timestamps share the same unit (Prometheus uses milliseconds).
 type TumblingConfig struct {

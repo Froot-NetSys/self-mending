@@ -9,6 +9,8 @@ import (
 const (
 	cms1 = 0
 	cms2 = 1
+
+	weightedUnseenAlpha = 0.01
 )
 
 type SelfMendingCountMinSketch struct {
@@ -16,12 +18,11 @@ type SelfMendingCountMinSketch struct {
 	subCol    int
 	splitSeed uint32
 
-	cm [2]CountMinSketch
+	cm []CountMinSketch
 
-	unseenSum     [2]float64
-	unseenSamples [2]uint64
-
-	weightedUnseenAvg [2]float64
+	unseenSum         []float64
+	unseenSamples     []uint64
+	weightedUnseenAvg []float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -30,17 +31,29 @@ func NewSelfMeasuringCountMinSketch(
 	seed1 []uint32,
 	splitSeed uint32,
 ) (SelfMendingCountMinSketch, error) {
+	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed)
+}
+
+func NewSelfMeasuringCountMinSketchWithSubSketches(
+	row int,
+	col int,
+	numSubSketches int,
+	seed1 []uint32,
+	splitSeed uint32,
+) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")
 	}
-
-	if col%2 != 0 {
-		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col should be even so it can be split between two sketches")
+	if numSubSketches <= 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: numSubSketches should be positive")
+	}
+	if col%numSubSketches != 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col should be divisible by numSubSketches")
 	}
 
-	subCol := col / 2
+	subCol := col / numSubSketches
 	if subCol <= 0 {
-		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col/2 should be positive")
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col/numSubSketches should be positive")
 	}
 
 	effectiveRow := row
@@ -51,55 +64,60 @@ func NewSelfMeasuringCountMinSketch(
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: not enough row hash seeds")
 	}
 
-	cm1, err := NewCountMinSketch(row, subCol, seed1)
-	if err != nil {
-		return SelfMendingCountMinSketch{}, err
+	cms := make([]CountMinSketch, numSubSketches)
+	for i := 0; i < numSubSketches; i++ {
+		cm, err := NewCountMinSketch(row, subCol, seed1)
+		if err != nil {
+			for j := 0; j < i; j++ {
+				_ = cms[j].FreeCountSketch()
+			}
+			return SelfMendingCountMinSketch{}, err
+		}
+		cms[i] = cm
 	}
 
-	cm2, err := NewCountMinSketch(row, subCol, seed1)
-	if err != nil {
-		_ = cm1.FreeCountSketch()
-		return SelfMendingCountMinSketch{}, err
-	}
-
-	s := SelfMendingCountMinSketch{
-		row:       cm1.Row(),
-		subCol:    cm1.Col(),
-		splitSeed: splitSeed,
-		cm:        [2]CountMinSketch{cm1, cm2},
-	}
-
-	return s, nil
+	return SelfMendingCountMinSketch{
+		row:               cms[0].Row(),
+		subCol:            cms[0].Col(),
+		splitSeed:         splitSeed,
+		cm:                cms,
+		unseenSum:         make([]float64, numSubSketches),
+		unseenSamples:     make([]uint64, numSubSketches),
+		weightedUnseenAvg: make([]float64, numSubSketches),
+	}, nil
 }
 
 func (s SelfMendingCountMinSketch) Row() int { return s.row }
 
 func (s SelfMendingCountMinSketch) SubSketchCol() int { return s.subCol }
 
+func (s SelfMendingCountMinSketch) NumSubSketches() int {
+	return len(s.cm)
+}
+
 func (s SelfMendingCountMinSketch) splitIndex(key string) int {
-	// p(x)= 0  means CMS_1, represented internally by index 0.
-	if murmur3.SeedStringSum32(s.splitSeed, key)%2 == 0 {
-		return cms1
-	}
-	return cms2
+	return int(murmur3.SeedStringSum32(s.splitSeed, key) % uint32(len(s.cm)))
+}
+
+func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
+	return (idx + 1) % len(s.cm)
 }
 
 func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value float64) {
 	idx := s.splitIndex(key)
-	other := 1 - idx
+	next := s.nextSketchIndex(idx)
 
-	// s.cm[idx].CMProcessing(key, value)
 	pos := s.cm[idx].CMProcessingWithHashResults(key, value)
-	unseenError := s.cm[other].EstimateStringCountWithHashResults(key, pos)
-	s.unseenSum[other] += unseenError
-	s.unseenSamples[other]++
 
-	const alpha = 0.01
-	if s.unseenSamples[other] == 1 {
-		s.weightedUnseenAvg[other] = unseenError
+	unseenError := s.cm[next].EstimateStringCountWithHashResults(key, pos)
+	s.unseenSum[next] += unseenError
+	s.unseenSamples[next]++
+
+	if s.unseenSamples[next] == 1 {
+		s.weightedUnseenAvg[next] = unseenError
 	} else {
-		s.weightedUnseenAvg[other] =
-			alpha*unseenError + (1-alpha)*s.weightedUnseenAvg[other]
+		s.weightedUnseenAvg[next] =
+			weightedUnseenAlpha*unseenError + (1-weightedUnseenAlpha)*s.weightedUnseenAvg[next]
 	}
 }
 
@@ -123,25 +141,24 @@ func (s SelfMendingCountMinSketch) EstimateStringCountWithUnseenError(key string
 	return s.cm[idx].EstimateStringCount(key), s.AvgUnseenError(idx)
 }
 
+func (s SelfMendingCountMinSketch) validSketchIndex(sketchIndex int) bool {
+	return sketchIndex >= 0 && sketchIndex < len(s.cm)
+}
+
 func (s SelfMendingCountMinSketch) AvgUnseenError(sketchIndex int) float64 {
-	if sketchIndex != cms1 && sketchIndex != cms2 {
-		return 0
-	}
-	if s.unseenSamples[sketchIndex] == 0 {
+	if !s.validSketchIndex(sketchIndex) || s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
 	return s.unseenSum[sketchIndex] / float64(s.unseenSamples[sketchIndex])
 }
 
 func (s SelfMendingCountMinSketch) WeightedMovingAvgUnseenError(sketchIndex int) float64 {
-	if sketchIndex != cms1 && sketchIndex != cms2 {
-		return 0
-	}
-	if s.unseenSamples[sketchIndex] == 0 {
+	if !s.validSketchIndex(sketchIndex) || s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
 	return s.weightedUnseenAvg[sketchIndex]
 }
+
 func (s SelfMendingCountMinSketch) AvgUnseenErrorCMS1() float64 {
 	return s.AvgUnseenError(cms1)
 }
@@ -158,12 +175,19 @@ func (s SelfMendingCountMinSketch) UnseenSamplesCMS2() uint64 {
 	return s.unseenSamples[cms2]
 }
 
-func (s SelfMendingCountMinSketch) FreeCountSketch() error {
-	err1 := s.cm[cms1].FreeCountSketch()
-	err2 := s.cm[cms2].FreeCountSketch()
-
-	if err1 != nil {
-		return err1
+func (s SelfMendingCountMinSketch) UnseenSamples(sketchIndex int) uint64 {
+	if !s.validSketchIndex(sketchIndex) {
+		return 0
 	}
-	return err2
+	return s.unseenSamples[sketchIndex]
+}
+
+func (s SelfMendingCountMinSketch) FreeCountSketch() error {
+	var firstErr error
+	for i := range s.cm {
+		if err := s.cm[i].FreeCountSketch(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

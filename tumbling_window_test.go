@@ -1,6 +1,7 @@
 package self_mending
 
 import (
+	"math/rand"
 	"strconv"
 	"testing"
 )
@@ -243,12 +244,12 @@ func TestProportionalControllerFactor(t *testing.T) {
 		prev WindowStats
 		want int
 	}{
-		{"grow 2x", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 4.0}, 200},
-		{"shrink half", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 1.0}, 50},
-		{"hold at target", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 2.0}, 100},
-		{"clamp max", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 1000}, 1000},
-		{"clamp min", WindowStats{Col: 100, Samples: 1, WeightedUnseenError: 0}, 10},
-		{"empty holds", WindowStats{Col: 100, Samples: 0, WeightedUnseenError: 999}, 100},
+		{"grow 2x", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMAUnseenError: 4.0}, 200},
+		{"shrink half", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMAUnseenError: 1.0}, 50},
+		{"hold at target", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMAUnseenError: 2.0}, 100},
+		{"clamp max", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMAUnseenError: 1000}, 1000},
+		{"clamp min", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMAUnseenError: 0}, 10},
+		{"empty holds", WindowStats{Col: 100, Samples: 0, WeightedAvgEWMAUnseenError: 999}, 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,9 +287,9 @@ func TestProportionalControllerAdapts(t *testing.T) {
 func TestNormalizeCol(t *testing.T) {
 	cfg := &TumblingConfig{MinCol: 4, MaxCol: 100}
 	cases := []struct{ in, want int }{
-		{1, 4},   // below min
-		{3, 4},   // below min (odd)
-		{7, 8},   // odd -> next even
+		{1, 4},     // below min
+		{3, 4},     // below min (odd)
+		{7, 8},     // odd -> next even
 		{200, 100}, // above max
 		{99, 100},  // odd -> rounds up to even, still <= max
 	}
@@ -327,5 +328,96 @@ func TestFreeReleasesAll(t *testing.T) {
 	}
 	if err := m.Free(); err != nil {
 		t.Fatalf("Free: %v", err)
+	}
+}
+
+func TestTumblingZipfPrintsAdaptation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Zipf tumbling adaptation test in -short mode")
+	}
+
+	cfg := baseConfig()
+	cfg.InitCol = 64
+	cfg.MinCol = 2
+	cfg.MaxCol = 4096
+	cfg.TargetError = 3.0
+	cfg.Retain = 4
+	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
+	// Keep cfg.Adapt nil so the default targetErrController is used.
+
+	m := newManager(t, cfg)
+	defer func() {
+		if err := m.Free(); err != nil {
+			t.Fatalf("Free: %v", err)
+		}
+	}()
+
+	const (
+		seriesID         = "zipf"
+		numWindows       = 30
+		samplesPerWindow = 10_000
+		zipfSupport      = 1_000_000
+		zipfS            = 1.1
+		zipfV            = 1.0
+		zipfSeed         = 21
+	)
+
+	rng := rand.New(rand.NewSource(zipfSeed))
+	z := rand.NewZipf(rng, zipfS, zipfV, uint64(zipfSupport-1))
+
+	var lastWindowIndex int64 = -1
+	var lastCol int
+
+	for windowIdx := int64(0); windowIdx < numWindows; windowIdx++ {
+		for i := 0; i < samplesPerWindow; i++ {
+			k := z.Uint64()
+			timestamp := windowIdx*cfg.WindowSize + int64(i%int(cfg.WindowSize))
+
+			if err := m.Insert(seriesID, timestamp, float64(k)); err != nil {
+				t.Fatal(err)
+			}
+
+			cur, ok := m.CurrentWindow(seriesID)
+			if !ok {
+				t.Fatal("expected current window")
+			}
+
+			curStats := cur.stats()
+			if curStats.Index == lastWindowIndex {
+				continue
+			}
+
+			if lastWindowIndex >= 0 {
+				change := "held"
+				if curStats.Col > lastCol {
+					change = "enlarged"
+				} else if curStats.Col < lastCol {
+					change = "shrunk"
+				}
+
+				if change != "held" {
+					var prevStats WindowStats
+					s := m.series[seriesID]
+					if len(s.closed) > 0 {
+						prevStats = s.closed[len(s.closed)-1].stats()
+					}
+
+					t.Logf(
+						"window %d -> %d: CMS %s, col %d -> %d; previous window samples=%d weighted_avg_unseen=%.3f weighted_ewma_unseen=%.3f",
+						lastWindowIndex,
+						curStats.Index,
+						change,
+						lastCol,
+						curStats.Col,
+						prevStats.Samples,
+						prevStats.WeightedAvgUnseenError,
+						prevStats.WeightedAvgEWMAUnseenError,
+					)
+				}
+			}
+
+			lastWindowIndex = curStats.Index
+			lastCol = curStats.Col
+		}
 	}
 }

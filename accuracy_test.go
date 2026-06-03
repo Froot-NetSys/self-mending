@@ -179,7 +179,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	var totalActualOverSum float64
 	var totalActualSamples float64
 
-	const actualEWMAAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
+	const actualEWMAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
 	actualEWMA := make([]float64, p.subSketches)
 	for i := 0; i < p.n; i++ {
 		k := z.Uint64()
@@ -208,7 +208,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		if actualSamples[idx] == 1 {
 			actualEWMA[idx] = actualOver
 		} else {
-			actualEWMA[idx] = actualEWMAAlpha*actualOver + (1-actualEWMAAlpha)*actualEWMA[idx]
+			actualEWMA[idx] = actualEWMAlpha*actualOver + (1-actualEWMAlpha)*actualEWMA[idx]
 		}
 	}
 
@@ -244,7 +244,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
 
-	var totalSelf float64
+	var totalSelf = sm.WeightedAvgUnseenError()
 	for j := 0; j < p.subSketches; j++ {
 		var actual float64
 		if actualSamples[j] > 0 {
@@ -252,8 +252,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		}
 
 		self := sm.AvgUnseenError(j)
-		totalSelf += self * (actualSamples[j] / totalActualSamples)
-		estimatedEWMA := sm.WeightedMovingAvgUnseenError(j)
+		estimatedEWMA := sm.EWMAUnseenError(j)
 
 		if self < 0 {
 			t.Errorf("sub-sketch %d: self-measured unseen error %.3f < 0", j, self)

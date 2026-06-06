@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/froot-netsys/self-mending/labels"
+	"github.com/prometheus/prometheus/model/labels"
 )
 
 // indexConfig is the tumbling-window configuration shared by the index tests.

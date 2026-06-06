@@ -5,7 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/froot-netsys/self-mending/labels"
+	"github.com/prometheus/prometheus/model/labels"
 )
 
 // This file implements the time-series indexing structure that sits in front of

@@ -306,6 +306,49 @@ func (s *WindowedSeries) insert(t int64, val float64) error {
 	return nil
 }
 
+// covers reports whether the series' retained windows span the whole query
+// range [mint, maxt]. The covered region runs from the oldest retained window's
+// start to the open (or most recent) window's end. Like promsketch's Cover, this
+// is a range check: tumbling windows are assumed contiguous, so a gap left by a
+// window that received no samples is not represented here.
+func (s *WindowedSeries) covers(mint, maxt int64) bool {
+	var earliestStart, latestEnd int64
+	switch {
+	case len(s.closed) > 0:
+		earliestStart = s.closed[0].start
+	case s.cur != nil:
+		earliestStart = s.cur.start
+	default:
+		return false // no windows yet
+	}
+	switch {
+	case s.cur != nil:
+		latestEnd = s.cur.end
+	case len(s.closed) > 0:
+		latestEnd = s.closed[len(s.closed)-1].end
+	default:
+		return false
+	}
+	return mint >= earliestStart && maxt < latestEnd
+}
+
+// free returns the backing arrays of every window owned by the series (current
+// and retained) to the pool.
+func (s *WindowedSeries) free() error {
+	var firstErr error
+	if s.cur != nil {
+		if err := s.cur.free(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, w := range s.closed {
+		if err := w.free(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func (s *WindowedSeries) windowAt(t int64) *TumblingWindow {
 	if s.cur != nil && t >= s.cur.start && t < s.cur.end {
 		return s.cur

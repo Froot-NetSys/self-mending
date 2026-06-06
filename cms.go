@@ -4,7 +4,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/twmb/murmur3"
+	"github.com/cespare/xxhash/v2"
 )
 
 // CountMinSketch is a count/sum/sum2 Count-Min Sketch whose cells are stored in
@@ -21,15 +21,19 @@ import (
 //
 // Cell i is physically pages[i>>pageShift][i&pageMask].
 type CountMinSketch struct {
-	row   int
-	col   int
-	n     int // row*col, the stride between the count/sum/sum2 regions
-	seed1 []uint32
+	row  int
+	col  int
+	n    int    // row*col, the stride between the count/sum/sum2 regions
+	seed uint64 // hash seed, folded into the base hash so different sketches can use independent column families
 	pages [][]float64 // page table; each page is pageSizeFloats long
 
 	min_time int64
 	max_time int64
 }
+
+// goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
+// avalanche the seed into the base hash.
+const goldenRatio64 = 0x9E3779B97F4A7C15
 
 // at reads the cell at logical index i. Used by the cold cm_l1 / cm_l2 paths;
 // the hot insert/estimate paths index s.pages inline to avoid copying the value
@@ -55,6 +59,14 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
 	}
 
+	// Double hashing needs a single 64-bit seed, not one per row. Fold the first
+	// one or two input seeds into it so callers that pass distinct seed sets still
+	// get distinct column families (and existing call sites keep working).
+	seed := uint64(seed1[0])
+	if len(seed1) > 1 {
+		seed |= uint64(seed1[1]) << 32
+	}
+
 	n := row * col
 	total := 3*n + 2*row // count + sum + sum2 regions, plus l1 and l2 vectors
 	npages := (total + pageSizeFloats - 1) >> pageShift
@@ -73,9 +85,7 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 		col:   col,
 		n:     n,
 		pages: pages,
-		// Seeds are read-only and shared by every sketch; reference rather than
-		// copy them so construction allocates nothing here.
-		seed1: seed1[:row],
+		seed:  seed,
 	}
 
 	return s, nil
@@ -96,13 +106,45 @@ func (s CountMinSketch) Row() int { return s.row }
 // Col returns the number of colums
 func (s CountMinSketch) Col() int { return s.col }
 
-// position writes the per-row column index for key into pos[:s.row]. Callers
-// pass a stack-allocated buffer (a [CM_ROW_NO]int array sliced to s.row) so the
-// hot path stays allocation-free; pos must have length >= s.row.
-func (s CountMinSketch) position(key string, pos []int) {
+// baseHash hashes key once with xxhash and folds in the sketch seed. All row
+// columns and (for self-mending) the sub-sketch split are derived from this one
+// 64-bit value, so a key is hashed exactly once per operation. No finalizer mix
+// is needed here: xxhash already avalanches, and every consumer (positionFromBase,
+// splitFromHash) applies its own distinct multiply.
+func (s CountMinSketch) baseHash(key string) uint64 {
+	return xxhash.Sum64String(key) ^ s.seed
+}
+
+// rowMul holds one distinct odd 64-bit mixing constant per row (golden-ratio /
+// splitmix / murmur finalizer constants). Each row's column is a separate
+// multiply-shift hash of the single base hash, so the rows stay (near-)pairwise
+// independent — unlike plain Kirsch–Mitzenmacher double hashing, where the whole
+// row pattern is a linear function of just two values and two keys collide in
+// every row with probability ~1/col^2 (which wrecks CMS tail/max error).
+var rowMul = [CM_ROW_NO]uint64{
+	0x9E3779B97F4A7C15,
+	0xC2B2AE3D27D4EB4F,
+	0x165667B19E3779F9,
+	0xD6E8FEB86659FD93,
+	0xFF51AFD7ED558CCD,
+}
+
+// positionFromBase fills pos[:s.row] with the per-row columns derived from a
+// single base hash h: column_i = high32((h ^ rowMul_i) * rowMul_i) mod col. The
+// expensive part (hashing the key string) happens once in baseHash; this is just
+// row cheap integer multiplies. Callers pass a stack buffer so the hot path
+// stays allocation-free; pos must have length >= s.row.
+func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
+	col := uint64(s.col)
 	for i := 0; i < s.row; i++ {
-		pos[i] = int(murmur3.SeedStringSum32(s.seed1[i], key) % uint32(s.col))
+		hi := (h ^ rowMul[i]) * rowMul[i]
+		pos[i] = int((hi >> 32) % col)
 	}
+}
+
+// position writes the per-row column index for key into pos[:s.row].
+func (s CountMinSketch) position(key string, pos []int) {
+	s.positionFromBase(s.baseHash(key), pos)
 }
 
 func (s CountMinSketch) cmProcessingAtPositions(pos []int, value float64) {

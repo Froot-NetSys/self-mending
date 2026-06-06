@@ -25,13 +25,25 @@ const CM_COL_NO int = 4096
 // rolling windows and across all series, and internal fragmentation is at most
 // one page per sketch regardless of width.
 //
-// pageSizeFloats is the page-size knob (must stay a power of two so the index
-// math is a shift/mask). Smaller pages waste less on narrow sketches but grow
-// the per-sketch page table; larger pages do the reverse. 512 float64s = 4 KiB,
-// matching a typical OS page.
+// pageSizeFloats is the page-size knob (must stay a power of two, with pageShift
+// = log2 and pageMask = size-1, so the index math is a shift/mask). It trades
+// internal fragmentation against page-table overhead and construction cost:
+//
+//   - Smaller pages waste less on sketches narrower than a page (tail waste is
+//     <= one page per sketch) but grow the per-sketch page table and make
+//     construction touch (and zero) more pages.
+//   - Larger pages shrink the page table and speed construction of wide sketches
+//     but waste up to a full page on every narrow sketch.
+//
+// 128 float64s = 1 KiB sits at the knee of that curve for the adapted-window
+// populations measured in TestPageSizeFragmentationSweep (pagesize_analysis_test.go):
+// total live memory is within ~1% of its minimum across the 64..256 basin, while
+// the default 512 wasted ~20% to fragmentation on windows that adapt narrow. If
+// your windows run consistently wide, a larger page (256/512) trims the page
+// table and construction cost at little fragmentation; re-run the sweep to retune.
 const (
-	pageSizeFloats = 512
-	pageShift      = 9 // log2(pageSizeFloats)
+	pageSizeFloats = 128
+	pageShift      = 7 // log2(pageSizeFloats)
 	pageMask       = pageSizeFloats - 1
 )
 

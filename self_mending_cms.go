@@ -2,8 +2,6 @@ package self_mending
 
 import (
 	"errors"
-
-	"github.com/twmb/murmur3"
 )
 
 const (
@@ -95,8 +93,17 @@ func (s SelfMendingCountMinSketch) NumSubSketches() int {
 	return len(s.cm)
 }
 
+// splitFromHash routes a key to a sub-sketch from the same base hash used for
+// the row columns. It remixes the hash (folding in splitSeed) so the routing is
+// decorrelated from the column derivation (which uses the low/high 32 bits of
+// the base hash directly), keeping the unseen-error cross-estimate unbiased.
+func (s SelfMendingCountMinSketch) splitFromHash(h uint64) int {
+	m := (h ^ (uint64(s.splitSeed) * goldenRatio64)) * 0xD6E8FEB86659FD93
+	return int((m >> 32) % uint64(len(s.cm)))
+}
+
 func (s SelfMendingCountMinSketch) splitIndex(key string) int {
-	return int(murmur3.SeedStringSum32(s.splitSeed, key) % uint32(len(s.cm)))
+	return s.splitFromHash(s.cm[0].baseHash(key))
 }
 
 func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
@@ -104,12 +111,20 @@ func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
 }
 
 func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value float64) {
-	idx := s.splitIndex(key)
+	// Hash the key exactly once; derive the split and every row column from it.
+	h := s.cm[0].baseHash(key)
+	idx := s.splitFromHash(h)
 	next := s.nextSketchIndex(idx)
 
-	pos := s.cm[idx].CMProcessingWithHashResults(key, value)
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	// All sub-sketches share the seed and width, so these columns are valid for
+	// both cm[idx] (where we insert) and cm[next] (which we probe for the unseen
+	// error) without rehashing.
+	s.cm[idx].positionFromBase(h, pos)
+	s.cm[idx].cmProcessingAtPositions(pos, value)
 
-	unseenError := s.cm[next].EstimateStringCountWithHashResults(key, pos)
+	unseenError := s.cm[next].estimateCount(pos)
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
@@ -122,8 +137,13 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 }
 
 func (s SelfMendingCountMinSketch) EstimateStringCount(key string) float64 {
-	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringCount(key)
+	// Same single-hash path as insert: one base hash drives both split and columns.
+	h := s.cm[0].baseHash(key)
+	idx := s.splitFromHash(h)
+	var posBuf [CM_ROW_NO]int
+	pos := posBuf[:s.row]
+	s.cm[idx].positionFromBase(h, pos)
+	return s.cm[idx].estimateCount(pos)
 }
 
 func (s SelfMendingCountMinSketch) EstimateStringSum(key string) float64 {

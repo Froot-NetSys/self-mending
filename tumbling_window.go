@@ -46,15 +46,15 @@ func defaultKeyFunc(_ string, _ int64, val float64) string {
 }
 
 // WindowStats is the snapshot handed to an AdaptPolicy when a window closes.
-// AvgUnseenError / WeightedUnseenError are the sample-count-weighted blend of
+// WeightedAvgUnseenError / WeightedAvgEWMAUnseenError are the sample-count-weighted blend of
 // the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
 type WindowStats struct {
-	Index               int64
-	Col                 int
-	Row                 int
-	Samples             uint64
-	AvgUnseenError      float64
-	WeightedUnseenError float64
+	Index                      int64
+	Col                        int
+	Row                        int
+	Samples                    uint64
+	WeightedAvgUnseenError     float64
+	WeightedAvgEWMAUnseenError float64
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
@@ -80,9 +80,9 @@ func (c targetErrController) NextCol(prev WindowStats) int {
 	switch {
 	case prev.Samples == 0:
 		// No signal from an empty window: keep the same width.
-	case prev.WeightedUnseenError > c.target:
+	case prev.WeightedAvgEWMAUnseenError > c.target:
 		col = int(float64(col) * c.growFactor)
-	case prev.WeightedUnseenError < c.target*c.shrinkBand:
+	case prev.WeightedAvgEWMAUnseenError < c.target*c.shrinkBand:
 		col = col / 2
 	}
 	return col
@@ -110,7 +110,7 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 		// No signal from an empty window (or no target): keep the same width.
 		return col
 	}
-	factor := prev.WeightedUnseenError / c.target
+	factor := prev.WeightedAvgEWMAUnseenError / c.target
 	if factor < c.minFactor {
 		factor = c.minFactor
 	}
@@ -203,25 +203,13 @@ func (w *TumblingWindow) EstimateSum2(key string) float64 {
 // stats blends the two sub-sketches' unseen-error estimates, weighting each by
 // the number of unseen-error samples it accumulated.
 func (w *TumblingWindow) stats() WindowStats {
-	n1 := w.cms.UnseenSamplesCMS1()
-	n2 := w.cms.UnseenSamplesCMS2()
-	n := n1 + n2
-
-	var avg, wavg float64
-	if n > 0 {
-		f1, f2, fn := float64(n1), float64(n2), float64(n)
-		avg = (w.cms.AvgUnseenError(cms1)*f1 + w.cms.AvgUnseenError(cms2)*f2) / fn
-		wavg = (w.cms.WeightedMovingAvgUnseenError(cms1)*f1 +
-			w.cms.WeightedMovingAvgUnseenError(cms2)*f2) / fn
-	}
-
 	return WindowStats{
-		Index:               w.index,
-		Col:                 w.cms.SubSketchCol() * 2,
-		Row:                 w.cms.Row(),
-		Samples:             w.samples,
-		AvgUnseenError:      avg,
-		WeightedUnseenError: wavg,
+		Index:                      w.index,
+		Col:                        w.cms.SubSketchCol() * 2,
+		Row:                        w.cms.Row(),
+		Samples:                    w.samples,
+		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
+		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
 	}
 }
 

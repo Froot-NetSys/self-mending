@@ -10,7 +10,7 @@ const (
 	cms1 = 0
 	cms2 = 1
 
-	weightedUnseenAlpha = 0.01
+	EWMAUnseenAlpha = 0.01
 )
 
 type SelfMendingCountMinSketch struct {
@@ -20,9 +20,9 @@ type SelfMendingCountMinSketch struct {
 
 	cm []CountMinSketch
 
-	unseenSum         []float64
-	unseenSamples     []uint64
-	weightedUnseenAvg []float64
+	unseenSum     []float64
+	unseenSamples []uint64
+	EWMAUnseenAvg []float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -77,13 +77,13 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	}
 
 	return SelfMendingCountMinSketch{
-		row:               cms[0].Row(),
-		subCol:            cms[0].Col(),
-		splitSeed:         splitSeed,
-		cm:                cms,
-		unseenSum:         make([]float64, numSubSketches),
-		unseenSamples:     make([]uint64, numSubSketches),
-		weightedUnseenAvg: make([]float64, numSubSketches),
+		row:           cms[0].Row(),
+		subCol:        cms[0].Col(),
+		splitSeed:     splitSeed,
+		cm:            cms,
+		unseenSum:     make([]float64, numSubSketches),
+		unseenSamples: make([]uint64, numSubSketches),
+		EWMAUnseenAvg: make([]float64, numSubSketches),
 	}, nil
 }
 
@@ -114,10 +114,10 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	s.unseenSamples[next]++
 
 	if s.unseenSamples[next] == 1 {
-		s.weightedUnseenAvg[next] = unseenError
+		s.EWMAUnseenAvg[next] = unseenError
 	} else {
-		s.weightedUnseenAvg[next] =
-			weightedUnseenAlpha*unseenError + (1-weightedUnseenAlpha)*s.weightedUnseenAvg[next]
+		s.EWMAUnseenAvg[next] =
+			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
 }
 
@@ -152,11 +152,51 @@ func (s SelfMendingCountMinSketch) AvgUnseenError(sketchIndex int) float64 {
 	return s.unseenSum[sketchIndex] / float64(s.unseenSamples[sketchIndex])
 }
 
-func (s SelfMendingCountMinSketch) WeightedMovingAvgUnseenError(sketchIndex int) float64 {
+func (s SelfMendingCountMinSketch) EWMAUnseenError(sketchIndex int) float64 {
 	if !s.validSketchIndex(sketchIndex) || s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
-	return s.weightedUnseenAvg[sketchIndex]
+	return s.EWMAUnseenAvg[sketchIndex]
+}
+
+func (s SelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
+	var weightedSum float64
+	var totalSamples uint64
+
+	for i := range s.cm {
+		samples := s.unseenSamples[i]
+		if samples == 0 {
+			continue
+		}
+
+		weightedSum += s.AvgUnseenError(i) * float64(samples)
+		totalSamples += samples
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalSamples)
+}
+
+func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
+	var weightedSum float64
+	var totalSamples uint64
+
+	for i := range s.cm {
+		samples := s.unseenSamples[i]
+		if samples == 0 {
+			continue
+		}
+
+		weightedSum += s.EWMAUnseenError(i) * float64(samples)
+		totalSamples += samples
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalSamples)
 }
 
 func (s SelfMendingCountMinSketch) AvgUnseenErrorCMS1() float64 {

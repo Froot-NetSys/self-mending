@@ -21,14 +21,29 @@ import (
 //
 // Cell i is physically pages[i>>pageShift][i&pageMask].
 type CountMinSketch struct {
-	row  int
-	col  int
-	n    int    // row*col, the stride between the count/sum/sum2 regions
-	seed uint64 // hash seed, folded into the base hash so different sketches can use independent column families
+	row   int
+	col   int
+	n     int         // row*col, the stride between the count/sum/sum2 regions
+	seed  uint64      // hash seed, folded into the base hash so different sketches can use independent column families
 	pages [][]float64 // page table; each page is pageSizeFloats long
 
 	min_time int64
 	max_time int64
+
+	// minCol is the base/original row width used by the expandable indexing
+	// scheme. Positions are built as minCol*segment + offset, where offset is
+	// hash % minCol.
+	minCol int
+
+	// indexBaseSize is the largest power-of-two multiple of minCol that is not
+	// larger than col. For example, if col is between 2*minCol and 4*minCol,
+	// indexBaseSize is 2*minCol.
+	indexBaseSize int
+
+	// indexBaseBits is the number of most-significant hash bits needed to index
+	// the segments inside indexBaseSize. For example, 2*minCol uses 1 bit and
+	// 4*minCol uses 2 bits.
+	indexBaseBits uint
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -40,6 +55,47 @@ const goldenRatio64 = 0x9E3779B97F4A7C15
 // receiver per cell.
 func (s CountMinSketch) at(i int) float64 {
 	return s.pages[i>>pageShift][i&pageMask]
+}
+
+// indexLevel finds the power-of-two minCol segment prefix used for indexing.
+func indexLevel(col, minCol int) (baseSize int, baseBits uint) {
+	segments := col / minCol
+	if segments < 1 {
+		segments = 1
+	}
+
+	pow := 1
+	for pow*2 <= segments {
+		pow *= 2
+		baseBits++
+	}
+
+	return pow * minCol, baseBits
+}
+
+// msbValue returns the top bits of h as an integer.
+func msbValue(h uint64, bits uint) uint64 {
+	if bits == 0 {
+		return 0
+	}
+	return h >> (32 - bits)
+}
+
+// columnFromHash maps h to a column using minCol offsets and MSB segments.
+func (s CountMinSketch) columnFromHash(h uint64) int {
+	offset := int(h % uint64(s.minCol))
+
+	baseIdx := int(msbValue(h, s.indexBaseBits))*s.minCol + offset
+	if s.col == s.indexBaseSize {
+		return baseIdx
+	}
+
+	expandedIdx := int(msbValue(h, s.indexBaseBits+1))*s.minCol + offset
+	if expandedIdx >= s.indexBaseSize && expandedIdx < s.col {
+		return expandedIdx
+	}
+
+	return baseIdx
 }
 
 func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err error) {
@@ -54,6 +110,13 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 	if col > CM_COL_NO {
 		col = CM_COL_NO
 	}
+
+	minCol := CM_MIN_COL_NO
+	if col < minCol {
+		minCol = col
+	}
+
+	indexBaseSize, indexBaseBits := indexLevel(col, minCol)
 
 	if len(seed1) < row {
 		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
@@ -81,11 +144,14 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 	}
 
 	s = CountMinSketch{
-		row:   row,
-		col:   col,
-		n:     n,
-		pages: pages,
-		seed:  seed,
+		row:           row,
+		col:           col,
+		n:             n,
+		pages:         pages,
+		seed:          seed,
+		minCol:        minCol,
+		indexBaseSize: indexBaseSize,
+		indexBaseBits: indexBaseBits,
 	}
 
 	return s, nil
@@ -135,10 +201,14 @@ var rowMul = [CM_ROW_NO]uint64{
 // row cheap integer multiplies. Callers pass a stack buffer so the hot path
 // stays allocation-free; pos must have length >= s.row.
 func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
-	col := uint64(s.col)
+	/*col := uint64(s.col)
 	for i := 0; i < s.row; i++ {
 		hi := (h ^ rowMul[i]) * rowMul[i]
 		pos[i] = int((hi >> 32) % col)
+	}*/
+	for i := 0; i < s.row; i++ {
+		rowHash := (h ^ rowMul[i]) * rowMul[i]
+		pos[i] = s.columnFromHash(rowHash >> 32)
 	}
 }
 

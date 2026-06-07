@@ -117,7 +117,12 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 	if factor > c.maxFactor {
 		factor = c.maxFactor
 	}
-	return int(float64(col) * factor)
+	// Not sure it is the right fit here
+	res := int(float64(col) * factor)
+	if res < CM_MIN_COL_NO {
+		res = CM_MIN_COL_NO
+	}
+	return res
 }
 
 // NewProportionalErrController returns an AdaptPolicy that sizes the next

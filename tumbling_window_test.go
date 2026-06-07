@@ -337,12 +337,12 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 	}
 
 	cfg := baseConfig()
-	cfg.InitCol = 64
+	cfg.InitCol = CM_MIN_COL_NO
 	cfg.MinCol = 2
 	cfg.MaxCol = 4096
 	cfg.TargetError = 3.0
 	cfg.Retain = 4
-	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
+	//cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
 	// Keep cfg.Adapt nil so the default targetErrController is used.
 
 	m := newManager(t, cfg)
@@ -354,9 +354,9 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 
 	const (
 		seriesID         = "zipf"
-		numWindows       = 30
-		samplesPerWindow = 10_000
-		zipfSupport      = 1_000_000
+		numWindows       = 40
+		samplesPerWindow = 15_000
+		zipfSupport      = 5_000_000
 		zipfS            = 1.1
 		zipfV            = 1.0
 		zipfSeed         = 21

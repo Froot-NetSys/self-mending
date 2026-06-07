@@ -85,6 +85,9 @@ func (c targetErrController) NextCol(prev WindowStats) int {
 	case prev.WeightedAvgEWMAUnseenError < c.target*c.shrinkBand:
 		col = col / 2
 	}
+	if col < CM_MIN_COL_NO {
+		col = CM_MIN_COL_NO
+	}
 	return col
 }
 
@@ -118,11 +121,11 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 		factor = c.maxFactor
 	}
 	// Not sure it is the right fit here
-	res := int(float64(col) * factor)
-	if res < CM_MIN_COL_NO {
-		res = CM_MIN_COL_NO
+	col = int(float64(col) * factor)
+	if col < CM_MIN_COL_NO {
+		col = CM_MIN_COL_NO
 	}
-	return res
+	return col
 }
 
 // NewProportionalErrController returns an AdaptPolicy that sizes the next

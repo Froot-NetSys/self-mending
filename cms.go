@@ -279,6 +279,20 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	oldCol := s.col
 	newCol := oldCol + additionalSize
 
+	// Routing-consistent expansion requires both widths to be power-of-two
+	// multiples of minCol (the segment granularity). columnFromHash refines a
+	// segment by appending the next hash bit as the LEAST-significant segment
+	// bit (msbValue(h,k+1) = 2*msbValue(h,k)+bit), so old segment s maps to new
+	// segments 2s and 2s+1. The duplication below must mirror that: new column
+	// segNew*minCol+off carries the old value from (segNew>>shift)*minCol+off,
+	// NOT from c%oldCol (which assumes the new bit is the most-significant one).
+	oldBaseSize, oldBits := indexLevel(oldCol, s.minCol)
+	newBaseSize, newBits := indexLevel(newCol, s.minCol)
+	if oldBaseSize != oldCol || newBaseSize != newCol {
+		return errors.New("CountMinSketch Expand: oldCol and newCol must be power-of-two multiples of minCol")
+	}
+	shift := newBits - oldBits
+
 	oldN := s.n
 	newN := s.row * newCol
 	total := 3*newN + 2*s.row
@@ -293,8 +307,9 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 
 	oldPages := s.pages
 
-	// Copy count, sum, and sum2. Each expanded row repeats the old row:
-	// [a,b,c,d] + 3 => [a,b,c,d,a,b,c].
+	// Copy count, sum, and sum2. Each new column inherits the old column it
+	// would have shared a segment with before the expansion, matching the MSB
+	// routing in columnFromHash.
 	for region := 0; region < 3; region++ {
 		oldRegionOff := region * oldN
 		newRegionOff := region * newN
@@ -304,7 +319,11 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 			newRowOff := newRegionOff + r*newCol
 
 			for c := 0; c < newCol; c++ {
-				oldIdx := oldRowOff + (c % oldCol)
+				segNew := c / s.minCol
+				off := c % s.minCol
+				oldColIdx := (segNew>>shift)*s.minCol + off
+
+				oldIdx := oldRowOff + oldColIdx
 				newIdx := newRowOff + c
 
 				newPages[newIdx>>pageShift][newIdx&pageMask] =

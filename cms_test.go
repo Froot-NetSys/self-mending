@@ -117,103 +117,84 @@ func TestCountMinSketchPoolReuse(t *testing.T) {
 	}
 }
 
-func TestCountMinSketchExpandRepeatsRows(t *testing.T) {
-	if CM_COL_NO < 10 {
-		t.Skipf("CM_COL_NO=%d too small for this expand test", CM_COL_NO)
+// TestCountMinSketchExpandSegmentDuplication validates the physical layout
+// produced by Expand under the segment-halving (MSB-consistent) duplication.
+// Each new column segNew*minCol+off must inherit the old column
+// (segNew>>shift)*minCol+off, where shift = newBits-oldBits. Widths are
+// power-of-two multiples of minCol (the only routing-consistent case), with
+// oldCol = 2*minCol so the halving genuinely differs from a naive c%oldCol
+// repeat.
+func TestCountMinSketchExpandSegmentDuplication(t *testing.T) {
+	const row = 2
+	minCol := CM_MIN_COL_NO
+	oldCol := 2 * minCol // 2 segments -> exercises a non-trivial seg>>shift
+	newCol := 4 * minCol // 4 segments
+
+	cms, err := NewCountMinSketch(row, oldCol, []uint32{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cms.FreeCountSketch() }()
+
+	// Deterministic, distinct values per (region, row, col) so a misrouted copy
+	// is detectable.
+	val := func(region, r, c int) float64 {
+		return float64(region*1_000_000 + r*10_000 + c + 1)
+	}
+	oldN := row * oldCol
+	for region := 0; region < 3; region++ {
+		for r := 0; r < row; r++ {
+			for c := 0; c < oldCol; c++ {
+				setSketchCell(&cms, region*oldN+r*oldCol+c, val(region, r, c))
+			}
+		}
 	}
 
-	tests := []struct {
-		name           string
-		additionalSize int
-		wantCol        int
-	}{
-		{name: "append partial row", additionalSize: 3, wantCol: 7},
-		{name: "append more than one row", additionalSize: 6, wantCol: 10},
+	if err := cms.Expand(newCol - oldCol); err != nil {
+		t.Fatalf("Expand: %v", err)
+	}
+	if got := cms.Col(); got != newCol {
+		t.Fatalf("Col after Expand = %d, want %d", got, newCol)
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			const row = 2
-			const oldCol = 4
+	_, oldBits := indexLevel(oldCol, minCol)
+	_, newBits := indexLevel(newCol, minCol)
+	shift := newBits - oldBits
 
-			cms, err := NewCountMinSketch(row, oldCol, []uint32{1, 2})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if err := cms.FreeCountSketch(); err != nil {
-					t.Fatalf("FreeCountSketch: %v", err)
-				}
-			}()
+	oldColOf := func(c int) int {
+		segNew := c / minCol
+		off := c % minCol
+		return (segNew>>shift)*minCol + off
+	}
 
-			countRows := [][]float64{
-				{3, 5, 7, 9},
-				{2, 4, 6, 8},
-			}
-			sumRows := [][]float64{
-				{30, 50, 70, 90},
-				{20, 40, 60, 80},
-			}
-			sum2Rows := [][]float64{
-				{300, 500, 700, 900},
-				{200, 400, 600, 800},
-			}
-
-			oldN := row * oldCol
-			for r := 0; r < row; r++ {
-				for c := 0; c < oldCol; c++ {
-					setSketchCell(&cms, r*oldCol+c, countRows[r][c])
-					setSketchCell(&cms, oldN+r*oldCol+c, sumRows[r][c])
-					setSketchCell(&cms, 2*oldN+r*oldCol+c, sum2Rows[r][c])
+	newN := row * newCol
+	for region := 0; region < 3; region++ {
+		for r := 0; r < row; r++ {
+			for c := 0; c < newCol; c++ {
+				want := val(region, r, oldColOf(c))
+				if got := cms.at(region*newN + r*newCol + c); got != want {
+					t.Fatalf("region %d cell[%d][%d] = %v, want %v (oldCol %d)",
+						region, r, c, got, want, oldColOf(c))
 				}
 			}
+		}
+	}
 
-			if err := cms.Expand(tc.additionalSize); err != nil {
-				t.Fatalf("Expand(%d): %v", tc.additionalSize, err)
-			}
-
-			if got := cms.Col(); got != tc.wantCol {
-				t.Fatalf("Col after Expand = %d, want %d", got, tc.wantCol)
-			}
-
-			newCol := tc.wantCol
-			newN := row * newCol
-
-			for r := 0; r < row; r++ {
-				for c := 0; c < newCol; c++ {
-					oldC := c % oldCol
-
-					if got, want := cms.at(r*newCol+c), countRows[r][oldC]; got != want {
-						t.Fatalf("count[%d][%d] = %v, want %v", r, c, got, want)
-					}
-					if got, want := cms.at(newN+r*newCol+c), sumRows[r][oldC]; got != want {
-						t.Fatalf("sum[%d][%d] = %v, want %v", r, c, got, want)
-					}
-					if got, want := cms.at(2*newN+r*newCol+c), sum2Rows[r][oldC]; got != want {
-						t.Fatalf("sum2[%d][%d] = %v, want %v", r, c, got, want)
-					}
-				}
-			}
-
-			l1Off := 3 * newN
-			l2Off := 3*newN + row
-
-			for r := 0; r < row; r++ {
-				var wantL1, wantL2 float64
-				for c := 0; c < newCol; c++ {
-					v := countRows[r][c%oldCol]
-					wantL1 += v
-					wantL2 += v * v
-				}
-
-				if got := cms.at(l1Off + r); got != wantL1 {
-					t.Fatalf("l1[%d] = %v, want %v", r, got, wantL1)
-				}
-				if got := cms.at(l2Off + r); got != wantL2 {
-					t.Fatalf("l2[%d] = %v, want %v", r, got, wantL2)
-				}
-			}
-		})
+	// l1/l2 must be recomputed from the expanded count region.
+	l1Off, l2Off := 3*newN, 3*newN+row
+	for r := 0; r < row; r++ {
+		var wantL1, wantL2 float64
+		for c := 0; c < newCol; c++ {
+			v := val(0, r, oldColOf(c))
+			wantL1 += v
+			wantL2 += v * v
+		}
+		if got := cms.at(l1Off + r); got != wantL1 {
+			t.Fatalf("l1[%d] = %v, want %v", r, got, wantL1)
+		}
+		if got := cms.at(l2Off + r); got != wantL2 {
+			t.Fatalf("l2[%d] = %v, want %v", r, got, wantL2)
+		}
 	}
 }
 

@@ -268,6 +268,87 @@ func (s CountMinSketch) CMProcessingWithHashResults(key string, value float64) [
 	return pos
 }
 
+func (s *CountMinSketch) Expand(additionalSize int) error {
+	if additionalSize < 0 {
+		return errors.New("CountMinSketch Expand: additionalSize should be non-negative")
+	}
+	if additionalSize == 0 {
+		return nil
+	}
+
+	oldCol := s.col
+	newCol := oldCol + additionalSize
+
+	oldN := s.n
+	newN := s.row * newCol
+	total := 3*newN + 2*s.row
+	npages := (total + pageSizeFloats - 1) >> pageShift
+
+	newPages := pageTablePool.Get()[:0]
+	for i := 0; i < npages; i++ {
+		p := pagePool.Get()
+		clear(p)
+		newPages = append(newPages, p)
+	}
+
+	oldPages := s.pages
+
+	// Copy count, sum, and sum2. Each expanded row repeats the old row:
+	// [a,b,c,d] + 3 => [a,b,c,d,a,b,c].
+	for region := 0; region < 3; region++ {
+		oldRegionOff := region * oldN
+		newRegionOff := region * newN
+
+		for r := 0; r < s.row; r++ {
+			oldRowOff := oldRegionOff + r*oldCol
+			newRowOff := newRegionOff + r*newCol
+
+			for c := 0; c < newCol; c++ {
+				oldIdx := oldRowOff + (c % oldCol)
+				newIdx := newRowOff + c
+
+				newPages[newIdx>>pageShift][newIdx&pageMask] =
+					oldPages[oldIdx>>pageShift][oldIdx&pageMask]
+			}
+		}
+	}
+
+	// Recompute l1/l2 from the expanded count region so the stored vectors
+	// match the physical row contents after copying.
+	l1Off := 3 * newN
+	l2Off := 3*newN + s.row
+
+	for r := 0; r < s.row; r++ {
+		var rowL1 float64
+		var rowL2 float64
+		rowOff := r * newCol
+
+		for c := 0; c < newCol; c++ {
+			idx := rowOff + c
+			v := newPages[idx>>pageShift][idx&pageMask]
+			rowL1 += v
+			rowL2 += v * v
+		}
+
+		newPages[(l1Off+r)>>pageShift][(l1Off+r)&pageMask] = rowL1
+		newPages[(l2Off+r)>>pageShift][(l2Off+r)&pageMask] = rowL2
+	}
+
+	for i := range oldPages {
+		pagePool.Put(oldPages[i])
+		oldPages[i] = nil
+	}
+	pageTablePool.Put(oldPages[:0])
+
+	s.col = newCol
+	s.n = newN
+	s.pages = newPages
+
+	s.indexBaseSize, s.indexBaseBits = indexLevel(newCol, s.minCol)
+
+	return nil
+}
+
 func (s CountMinSketch) EstimateStringCount(key string) float64 {
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]

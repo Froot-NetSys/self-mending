@@ -55,6 +55,7 @@ type WindowStats struct {
 	Samples                    uint64
 	WeightedAvgUnseenError     float64
 	WeightedAvgEWMAUnseenError float64
+	minCol                     int
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
@@ -85,8 +86,8 @@ func (c targetErrController) NextCol(prev WindowStats) int {
 	case prev.WeightedAvgEWMAUnseenError < c.target*c.shrinkBand:
 		col = col / 2
 	}
-	if col < CM_MIN_COL_NO {
-		col = CM_MIN_COL_NO
+	if col < prev.minCol {
+		col = prev.minCol
 	}
 	return col
 }
@@ -122,8 +123,8 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 	}
 	// Not sure it is the right fit here
 	col = int(float64(col) * factor)
-	if col < CM_MIN_COL_NO {
-		col = CM_MIN_COL_NO
+	if col < prev.minCol {
+		col = prev.minCol
 	}
 	return col
 }
@@ -160,6 +161,8 @@ type TumblingConfig struct {
 	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
 
 	Retain int // number of closed windows kept queryable per series (>= 0)
+
+	global_min_cms_col int
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
 	Adapt      AdaptPolicy // nil => default target-error width controller
@@ -213,11 +216,12 @@ func (w *TumblingWindow) EstimateSum2(key string) float64 {
 func (w *TumblingWindow) stats() WindowStats {
 	return WindowStats{
 		Index:                      w.index,
-		Col:                        w.cms.SubSketchCol() * 2,
+		Col:                        w.cms.SubSketchCol() * w.cms.NumSubSketches(),
 		Row:                        w.cms.Row(),
 		Samples:                    w.samples,
 		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
 		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
+		minCol:                     w.cms.cm[0].minCol,
 	}
 }
 
@@ -247,7 +251,7 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
 	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed, s.cfg.global_min_cms_col)
 	if err != nil {
 		return err
 	}

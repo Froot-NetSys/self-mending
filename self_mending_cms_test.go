@@ -19,7 +19,7 @@ func TestSelfMendingValidation(t *testing.T) {
 		{"too few seeds", CM_ROW_NO, 16, seeds[:CM_ROW_NO-1]},
 	}
 	for _, c := range cases {
-		if _, err := NewSelfMeasuringCountMinSketch(c.row, c.col, c.seeds, 99); err == nil {
+		if _, err := NewSelfMeasuringCountMinSketch(c.row, c.col, c.seeds, 99, c.col); err == nil {
 			t.Errorf("%s: expected error, got nil", c.name)
 		}
 	}
@@ -27,7 +27,7 @@ func TestSelfMendingValidation(t *testing.T) {
 
 func TestSelfMendingSplitDeterministic(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 12345)
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 12345, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestSelfMendingSplitDeterministic(t *testing.T) {
 
 func TestSelfMendingBasicCount(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 777)
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 777, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestSelfMendingBasicCount(t *testing.T) {
 
 func TestSelfMendingUnseenSamplesInvariant(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 555)
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 555, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -118,7 +118,7 @@ func findKeyWithSplit(s SelfMendingCountMinSketch, want int) string {
 // counts in its shared cell, so each of a's two inserts records an error of 3.
 func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, seeds, 31337)
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, seeds, 31337, 2)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

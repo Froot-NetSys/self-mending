@@ -28,8 +28,8 @@ func NewSelfMeasuringCountMinSketch(
 	col int,
 	seed1 []uint32,
 	splitSeed uint32,
-) (SelfMendingCountMinSketch, error) {
-	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed)
+	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
+	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed, global_min_cms_col)
 }
 
 func NewSelfMeasuringCountMinSketchWithSubSketches(
@@ -38,7 +38,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	numSubSketches int,
 	seed1 []uint32,
 	splitSeed uint32,
-) (SelfMendingCountMinSketch, error) {
+	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")
 	}
@@ -64,7 +64,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed1)
+		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col)
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()

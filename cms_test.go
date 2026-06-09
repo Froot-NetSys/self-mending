@@ -18,17 +18,17 @@ func testSeeds(n int) []uint32 {
 
 func TestNewCountMinSketchValidation(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	if _, err := NewCountMinSketch(0, 16, seeds); err == nil {
+	if _, err := NewCountMinSketch(0, 16, seeds, 16); err == nil {
 		t.Error("expected error for row <= 0")
 	}
-	if _, err := NewCountMinSketch(3, 0, seeds); err == nil {
+	if _, err := NewCountMinSketch(3, 0, seeds, 0); err == nil {
 		t.Error("expected error for col <= 0")
 	}
 }
 
 func TestNewCountMinSketchCaps(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO+100, CM_COL_NO+100000, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO+100, CM_COL_NO+100000, seeds, CM_COL_NO+100000)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestNewCountMinSketchCaps(t *testing.T) {
 // are exact. A key that was never inserted reads back zero.
 func TestCountMinSketchSingleKeyExact(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestCountMinSketchSingleKeyExact(t *testing.T) {
 // true frequency of a key (collisions can only inflate the count).
 func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 func TestCountMinSketchPoolReuse(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 	for iter := 0; iter < 3; iter++ {
-		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
 			t.Fatalf("iter %d: New: %v", iter, err)
 		}
@@ -125,7 +125,7 @@ func TestCountMinSketchExpandRepeatsRowsMoreThanOnce(t *testing.T) {
 	const row = 2
 	const oldCol = 4
 
-	cms, err := NewCountMinSketch(row, oldCol, []uint32{1, 2})
+	cms, err := NewCountMinSketch(row, oldCol, []uint32{1, 2}, oldCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +222,70 @@ func assertSketchRows(t *testing.T, cms CountMinSketch, wantCount, wantSum, want
 			}
 		}
 	}
+}
+
+func TestCountMinSketchExpandAdditionalSizeLargerThanCurrentCol(t *testing.T) {
+	if CM_COL_NO < 10 {
+		t.Skipf("CM_COL_NO=%d too small for this expand test", CM_COL_NO)
+	}
+
+	const row = 2
+	const oldCol = 4
+	const additionalSize = 6
+
+	cms, err := NewCountMinSketch(row, oldCol, []uint32{1, 2}, oldCol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cms.FreeCountSketch(); err != nil {
+			t.Fatalf("FreeCountSketch: %v", err)
+		}
+	}()
+
+	countRows := [][]float64{
+		{3, 5, 7, 9},
+		{2, 4, 6, 8},
+	}
+	sumRows := [][]float64{
+		{30, 50, 70, 90},
+		{20, 40, 60, 80},
+	}
+	sum2Rows := [][]float64{
+		{300, 500, 700, 900},
+		{200, 400, 600, 800},
+	}
+
+	oldN := row * oldCol
+	for r := 0; r < row; r++ {
+		for c := 0; c < oldCol; c++ {
+			setSketchCell(&cms, r*oldCol+c, countRows[r][c])
+			setSketchCell(&cms, oldN+r*oldCol+c, sumRows[r][c])
+			setSketchCell(&cms, 2*oldN+r*oldCol+c, sum2Rows[r][c])
+		}
+	}
+
+	if err := cms.Expand(additionalSize); err != nil {
+		t.Fatalf("Expand(%d): %v", additionalSize, err)
+	}
+	if got := cms.Col(); got != oldCol+additionalSize {
+		t.Fatalf("Col after Expand(%d) = %d, want %d", additionalSize, got, oldCol+additionalSize)
+	}
+
+	wantCount := [][]float64{
+		{3, 5, 7, 9, 3, 5, 7, 9, 3, 5},
+		{2, 4, 6, 8, 2, 4, 6, 8, 2, 4},
+	}
+	wantSum := [][]float64{
+		{30, 50, 70, 90, 30, 50, 70, 90, 30, 50},
+		{20, 40, 60, 80, 20, 40, 60, 80, 20, 40},
+	}
+	wantSum2 := [][]float64{
+		{300, 500, 700, 900, 300, 500, 700, 900, 300, 500},
+		{200, 400, 600, 800, 200, 400, 600, 800, 200, 400},
+	}
+
+	assertSketchRows(t, cms, wantCount, wantSum, wantSum2)
 }
 
 func setSketchCell(s *CountMinSketch, idx int, v float64) {

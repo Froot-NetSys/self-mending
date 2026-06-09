@@ -16,7 +16,7 @@ func TestPagedReuseSteadyStateAllocs(t *testing.T) {
 
 	// Warm the pools so the first measured cycle reuses pages.
 	for i := 0; i < 64; i++ {
-		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24,7 +24,7 @@ func TestPagedReuseSteadyStateAllocs(t *testing.T) {
 	}
 
 	allocs := testing.AllocsPerRun(200, func() {
-		s, _ := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+		s, _ := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		s.FreeCountSketch()
 	})
 	t.Logf("warm CMS New+Free: %.1f allocs/op (pre-paging was ~20)", allocs)
@@ -45,7 +45,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 
 	// Warm every width once; uniform pages mean any freed page serves any width.
 	for _, col := range widths {
-		s, err := NewCountMinSketch(CM_ROW_NO, col, seeds)
+		s, err := NewCountMinSketch(CM_ROW_NO, col, seeds, col)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +56,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 	allocs := testing.AllocsPerRun(len(widths)*40, func() {
 		col := widths[i%len(widths)]
 		i++
-		s, _ := NewCountMinSketch(CM_ROW_NO, col, seeds)
+		s, _ := NewCountMinSketch(CM_ROW_NO, col, seeds, col)
 		s.FreeCountSketch()
 	})
 	t.Logf("warm New+Free cycling widths %v: %.1f allocs/op", widths, allocs)
@@ -72,7 +72,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 
 	// Fill a wide sketch, then free it so its pages return to the pool.
-	hot, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	hot, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 	hot.FreeCountSketch()
 
 	// A fresh sketch that reuses those pages must see an empty table.
-	fresh, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	fresh, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatal(err)
 	}

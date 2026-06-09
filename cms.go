@@ -101,8 +101,8 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 	return baseIdx
 }
 
-// TODO: add golbalMin for CMS size
-func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err error) {
+// Notice! global_min_cms_col should be identical for all CMS in the same data source!
+func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
 	}
@@ -115,10 +115,8 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 		col = CM_COL_NO
 	}
 
-	minCol := CM_MIN_COL_NO
-	if col < minCol {
-		minCol = col
-	}
+	minCol := global_min_cms_col
+
 	expandFrom := col - minCol
 	if expandFrom < 0 {
 		expandFrom = 0

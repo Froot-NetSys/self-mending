@@ -110,7 +110,7 @@ func itoa(i int) string {
 	return string(b[p:])
 }
 
-func kib(b int) float64  { return float64(b) / 1024 }
+func kib(b int) float64 { return float64(b) / 1024 }
 func pct(part, whole int) float64 {
 	if whole == 0 {
 		return 0
@@ -181,7 +181,7 @@ func TestPageSizeRealHeap(t *testing.T) {
 
 	live := make([]CountMinSketch, len(pop))
 	for i, s := range pop {
-		cms, err := NewCountMinSketch(s.row, s.col, seeds)
+		cms, err := NewCountMinSketch(s.row, s.col, seeds, s.col)
 		if err != nil {
 			t.Fatal(err)
 		}

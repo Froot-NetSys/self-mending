@@ -15,7 +15,7 @@ func baseConfig() TumblingConfig {
 		SplitSeed:          0x1234,
 		InitCol:            64,
 		Retain:             3,
-		global_min_cms_col: CM_MIN_COL_NO,
+		global_min_cms_col: 16,
 	}
 }
 

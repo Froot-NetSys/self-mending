@@ -98,6 +98,41 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 	return baseIdx
 }
 
+// expandSourceSegment returns, for a new-width segment segNew, the old-width
+// segment whose value it must inherit so that Expand mirrors columnFromHash's
+// routing for ANY widths (not only power-of-two multiples of minCol). All
+// segment arguments are in units of minCol-wide segments; bits are the MSB
+// counts from indexLevel.
+//
+// The number of leading hash bits the new geometry pins down for a segment is
+// newBits for a base-region column and newBits+1 for an extra-region one (which
+// columnFromHash reaches with the extra MSB bit). Running the *old* routing on
+// those pinned bits — base segment bOld, promoted to the old extra segment eOld
+// when it falls in the old extra range — yields the unique old segment whose
+// keys are a superset of the new segment's, so copying its value never
+// undercounts. This is the partial-segment copy columnFromHash performs at
+// query time, applied in reverse to the stored cells.
+func expandSourceSegment(segNew, oldColSeg, oldBaseSeg int, oldBits uint, newBaseSeg int, newBits uint) int {
+	pinnedBits := newBits
+	if segNew >= newBaseSeg {
+		pinnedBits = newBits + 1
+	}
+
+	bOld := segNew >> (pinnedBits - oldBits)
+	// No old extra region, or this column doesn't pin the old extra bit (only
+	// when newBits==oldBits in the base region) — the un-promoted base segment
+	// is then the unique source.
+	if oldColSeg == oldBaseSeg || pinnedBits < oldBits+1 {
+		return bOld
+	}
+
+	eOld := segNew >> (pinnedBits - (oldBits + 1))
+	if eOld >= oldBaseSeg && eOld < oldColSeg {
+		return eOld
+	}
+	return bOld
+}
+
 func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
@@ -279,19 +314,17 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	oldCol := s.col
 	newCol := oldCol + additionalSize
 
-	// Routing-consistent expansion requires both widths to be power-of-two
-	// multiples of minCol (the segment granularity). columnFromHash refines a
-	// segment by appending the next hash bit as the LEAST-significant segment
-	// bit (msbValue(h,k+1) = 2*msbValue(h,k)+bit), so old segment s maps to new
-	// segments 2s and 2s+1. The duplication below must mirror that: new column
-	// segNew*minCol+off carries the old value from (segNew>>shift)*minCol+off,
-	// NOT from c%oldCol (which assumes the new bit is the most-significant one).
+	// indexLevel gives the power-of-two segment prefix (and its MSB bit count)
+	// that columnFromHash uses to route. Any width is allowed: a width that is
+	// not a power-of-two multiple of minCol simply has an "extra" segment range
+	// [baseSize, col) that the query path reaches with one additional MSB bit.
+	// expandSourceSegment mirrors exactly that routing when copying cells, so no
+	// power-of-two restriction on oldCol/newCol is needed.
 	oldBaseSize, oldBits := indexLevel(oldCol, s.minCol)
 	newBaseSize, newBits := indexLevel(newCol, s.minCol)
-	if oldBaseSize != oldCol || newBaseSize != newCol {
-		return errors.New("CountMinSketch Expand: oldCol and newCol must be power-of-two multiples of minCol")
-	}
-	shift := newBits - oldBits
+	oldColSeg := oldCol / s.minCol
+	oldBaseSeg := oldBaseSize / s.minCol
+	newBaseSeg := newBaseSize / s.minCol
 
 	oldN := s.n
 	newN := s.row * newCol
@@ -309,7 +342,8 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 
 	// Copy count, sum, and sum2. Each new column inherits the old column it
 	// would have shared a segment with before the expansion, matching the MSB
-	// routing in columnFromHash.
+	// routing in columnFromHash (including the partial extra-segment range when a
+	// width is not a power-of-two multiple of minCol).
 	for region := 0; region < 3; region++ {
 		oldRegionOff := region * oldN
 		newRegionOff := region * newN
@@ -321,7 +355,8 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 			for c := 0; c < newCol; c++ {
 				segNew := c / s.minCol
 				off := c % s.minCol
-				oldColIdx := (segNew>>shift)*s.minCol + off
+				oldSeg := expandSourceSegment(segNew, oldColSeg, oldBaseSeg, oldBits, newBaseSeg, newBits)
+				oldColIdx := oldSeg*s.minCol + off
 
 				oldIdx := oldRowOff + oldColIdx
 				newIdx := newRowOff + c

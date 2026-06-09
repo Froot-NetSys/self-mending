@@ -15,6 +15,15 @@ var expandWidths = [][2]int{
 	{256, 1024},
 	{512, 1024},
 	{512, 2048},
+	// Non-power-of-two multiples of minCol (128): previously rejected by the
+	// "must be power-of-two multiples of minCol" restriction. Exercise a
+	// pow2->non-pow2 grow, non-pow2->pow2, non-pow2->non-pow2, and a partial
+	// grow that stays within the same base level.
+	{128, 384},
+	{256, 640},
+	{384, 512},
+	{384, 896},
+	{256, 384},
 }
 
 // fillKnown inserts keys with deterministic, distinct true counts and returns

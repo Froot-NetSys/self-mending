@@ -150,7 +150,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		p.subSketches,
 		seeds,
 		benchSplit,
-		CM_MIN_COL_NO)
+		CM_MIN_COL_NO*p.subSketches)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,7 +64,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col)
+		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col/numSubSketches)
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()

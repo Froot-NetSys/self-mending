@@ -44,6 +44,9 @@ type CountMinSketch struct {
 	// the segments inside indexBaseSize. For example, 2*minCol uses 1 bit and
 	// 4*minCol uses 2 bits.
 	indexBaseBits uint
+	// expandFrom is the next logical column to copy from when appending columns.
+	// New columns are produced by copying from expandFrom, expandFrom+1, ...
+	expandFrom int
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -98,6 +101,7 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 	return baseIdx
 }
 
+// TODO: add golbalMin for CMS size
 func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
@@ -115,7 +119,10 @@ func NewCountMinSketch(row, col int, seed1 []uint32) (s CountMinSketch, err erro
 	if col < minCol {
 		minCol = col
 	}
-
+	expandFrom := col - minCol
+	if expandFrom < 0 {
+		expandFrom = 0
+	}
 	indexBaseSize, indexBaseBits := indexLevel(col, minCol)
 
 	if len(seed1) < row {
@@ -201,11 +208,6 @@ var rowMul = [CM_ROW_NO]uint64{
 // row cheap integer multiplies. Callers pass a stack buffer so the hot path
 // stays allocation-free; pos must have length >= s.row.
 func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
-	/*col := uint64(s.col)
-	for i := 0; i < s.row; i++ {
-		hi := (h ^ rowMul[i]) * rowMul[i]
-		pos[i] = int((hi >> 32) % col)
-	}*/
 	for i := 0; i < s.row; i++ {
 		rowHash := (h ^ rowMul[i]) * rowMul[i]
 		pos[i] = s.columnFromHash(rowHash >> 32)
@@ -269,18 +271,17 @@ func (s CountMinSketch) CMProcessingWithHashResults(key string, value float64) [
 }
 
 func (s *CountMinSketch) Expand(additionalSize int) error {
-	if additionalSize < 0 {
-		return errors.New("CountMinSketch Expand: additionalSize should be non-negative")
-	}
-	if additionalSize == 0 {
-		return nil
-	}
 
 	oldCol := s.col
 	newCol := oldCol + additionalSize
-
 	oldN := s.n
 	newN := s.row * newCol
+
+	sourceStart := s.expandFrom
+	if sourceStart < 0 || sourceStart >= oldCol {
+		return errors.New("CountMinSketch Expand: invalid expand source index")
+	}
+
 	total := 3*newN + 2*s.row
 	npages := (total + pageSizeFloats - 1) >> pageShift
 
@@ -293,8 +294,6 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 
 	oldPages := s.pages
 
-	// Copy count, sum, and sum2. Each expanded row repeats the old row:
-	// [a,b,c,d] + 3 => [a,b,c,d,a,b,c].
 	for region := 0; region < 3; region++ {
 		oldRegionOff := region * oldN
 		newRegionOff := region * newN
@@ -303,24 +302,30 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 			oldRowOff := oldRegionOff + r*oldCol
 			newRowOff := newRegionOff + r*newCol
 
-			for c := 0; c < newCol; c++ {
-				oldIdx := oldRowOff + (c % oldCol)
+			for c := 0; c < oldCol; c++ {
+				oldIdx := oldRowOff + c
 				newIdx := newRowOff + c
 
 				newPages[newIdx>>pageShift][newIdx&pageMask] =
 					oldPages[oldIdx>>pageShift][oldIdx&pageMask]
 			}
+
+			for c := oldCol; c < newCol; c++ {
+				sourceCol := sourceStart + (c - oldCol)
+				sourceIdx := newRowOff + sourceCol
+				newIdx := newRowOff + c
+
+				newPages[newIdx>>pageShift][newIdx&pageMask] =
+					newPages[sourceIdx>>pageShift][sourceIdx&pageMask]
+			}
 		}
 	}
 
-	// Recompute l1/l2 from the expanded count region so the stored vectors
-	// match the physical row contents after copying.
 	l1Off := 3 * newN
 	l2Off := 3*newN + s.row
 
 	for r := 0; r < s.row; r++ {
-		var rowL1 float64
-		var rowL2 float64
+		var rowL1, rowL2 float64
 		rowOff := r * newCol
 
 		for c := 0; c < newCol; c++ {
@@ -343,8 +348,8 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	s.col = newCol
 	s.n = newN
 	s.pages = newPages
-
 	s.indexBaseSize, s.indexBaseBits = indexLevel(newCol, s.minCol)
+	s.expandFrom = sourceStart + additionalSize
 
 	return nil
 }

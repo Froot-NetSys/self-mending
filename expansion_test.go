@@ -115,8 +115,8 @@ func expandTestAssertCounterRows(t *testing.T, s *CountMinSketch, want [][]float
 	expandTestAssertNorms(t, s, want)
 
 	wantBase, wantBits := indexLevel(s.col, s.global_min_col)
-	if s.index_base_size != wantBase || s.index_base_bits != wantBits || s.expand_from != s.col-wantBase {
-		t.Fatalf("bad index state: base=%d bits=%d expand_from=%d", s.index_base_size, s.index_base_bits, s.expand_from)
+	if s.index_base_size != wantBase || s.index_base_bits != wantBits {
+		t.Fatalf("bad index state: base=%d bits=%d", s.index_base_size, s.index_base_bits)
 	}
 }
 

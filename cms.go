@@ -45,9 +45,7 @@ type CountMinSketch struct {
 	// 4*global_min_col uses 2 bits.
 	index_base_bits uint
 
-	// expand_from is the next logical column to copy from when appending columns.
-	// New columns are produced by copying from expand_from, expand_from+1, ...
-	expand_from int
+	routing_depth uint
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -86,7 +84,7 @@ func msbValue(h uint64, bits uint) uint64 {
 }
 
 // columnFromHash maps h to a column using global_min_col offsets and MSB segments.
-func (s CountMinSketch) columnFromHash(h uint64) int {
+/*func (s CountMinSketch) columnFromHash(h uint64) int {
 	offset := int(h % uint64(s.global_min_col))
 
 	base_idx := int(msbValue(h, s.index_base_bits))*s.global_min_col + offset
@@ -100,6 +98,31 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 	}
 
 	return base_idx
+}*/
+
+// columnFromHash maps h to a column using global_min_col offsets and the same
+// routing order used by Expand.
+//
+// Important: h is treated as a 32-bit hash value because positionFromBase passes
+// rowHash >> 32 into this method.
+func (s CountMinSketch) columnFromHash(h uint64) int {
+	offset := int(h % uint64(s.global_min_col))
+
+	baseSegment := int(routingSegment(h, s.index_base_bits, s.routing_depth))
+	baseIdx := baseSegment*s.global_min_col + offset
+
+	if s.col == s.index_base_size {
+		return baseIdx
+	}
+
+	expandedSegment := int(routingSegment(h, s.index_base_bits+1, s.routing_depth))
+	expandedIdx := expandedSegment*s.global_min_col + offset
+
+	if expandedIdx >= s.index_base_size && expandedIdx < s.col {
+		return expandedIdx
+	}
+
+	return baseIdx
 }
 
 // Notice! global_min_cms_col should be identical for all CMS in the same data source!
@@ -122,7 +145,6 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 	global_min_col := global_min_cms_col
 
 	index_base_size, index_base_bits := indexLevel(col, global_min_col)
-	expand_from := col - index_base_size
 
 	if len(seed1) < row {
 		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
@@ -148,7 +170,7 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 		clear(p)
 		pages = append(pages, p)
 	}
-
+	routing_depth := routingDepth(global_min_col)
 	s = CountMinSketch{
 		row:             row,
 		col:             col,
@@ -158,7 +180,7 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 		global_min_col:  global_min_col,
 		index_base_size: index_base_size,
 		index_base_bits: index_base_bits,
-		expand_from:     expand_from,
+		routing_depth:   routing_depth,
 	}
 
 	return s, nil
@@ -369,7 +391,6 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	s.n = newN
 	s.pages = newPages
 	s.index_base_size, s.index_base_bits = indexLevel(newCol, s.global_min_col)
-	s.expand_from = newCol - s.index_base_size
 
 	return nil
 }

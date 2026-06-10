@@ -108,7 +108,7 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 	}
 
 	if global_min_cms_col > col {
-		return CountMinSketch{}, errors.New("CountMinSketch New: col is too small.")
+		col = global_min_cms_col
 	}
 	if row > CM_ROW_NO {
 		row = CM_ROW_NO

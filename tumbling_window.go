@@ -86,9 +86,9 @@ func (c targetErrController) NextCol(prev WindowStats) int {
 	case prev.WeightedAvgEWMAUnseenError < c.target*c.shrinkBand:
 		col = col / 2
 	}
-	if col < prev.minCol {
+	/*if col < prev.minCol {
 		col = prev.minCol
-	}
+	}*/
 	return col
 }
 
@@ -123,9 +123,9 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 	}
 	// Not sure it is the right fit here
 	col = int(float64(col) * factor)
-	if col < prev.minCol {
+	/*if col < prev.minCol {
 		col = prev.minCol
-	}
+	}*/
 	return col
 }
 
@@ -221,7 +221,6 @@ func (w *TumblingWindow) stats() WindowStats {
 		Samples:                    w.samples,
 		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
 		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
-		minCol:                     w.cms.cm[0].minCol,
 	}
 }
 

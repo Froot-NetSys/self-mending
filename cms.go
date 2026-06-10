@@ -30,23 +30,24 @@ type CountMinSketch struct {
 	min_time int64
 	max_time int64
 
-	// minCol is the base/original row width used by the expandable indexing
-	// scheme. Positions are built as minCol*segment + offset, where offset is
-	// hash % minCol.
-	minCol int
+	// global_min_col is the base/original row width used by the expandable indexing
+	// scheme. Positions are built as global_min_col*segment + offset, where offset is
+	// hash % global_min_col.
+	global_min_col int
 
-	// indexBaseSize is the largest power-of-two multiple of minCol that is not
-	// larger than col. For example, if col is between 2*minCol and 4*minCol,
-	// indexBaseSize is 2*minCol.
-	indexBaseSize int
+	// index_base_size is the largest power-of-two multiple of global_min_col that is not
+	// larger than col. For example, if col is between 2*global_min_col and 4*global_min_col,
+	// index_base_size is 2*global_min_col.
+	index_base_size int
 
-	// indexBaseBits is the number of most-significant hash bits needed to index
-	// the segments inside indexBaseSize. For example, 2*minCol uses 1 bit and
-	// 4*minCol uses 2 bits.
-	indexBaseBits uint
-	// expandFrom is the next logical column to copy from when appending columns.
-	// New columns are produced by copying from expandFrom, expandFrom+1, ...
-	expandFrom int
+	// index_base_bits is the number of most-significant hash bits needed to index
+	// the segments inside index_base_size. For example, 2*global_min_col uses 1 bit and
+	// 4*global_min_col uses 2 bits.
+	index_base_bits uint
+
+	// expand_from is the next logical column to copy from when appending columns.
+	// New columns are produced by copying from expand_from, expand_from+1, ...
+	expand_from int
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -60,9 +61,9 @@ func (s CountMinSketch) at(i int) float64 {
 	return s.pages[i>>pageShift][i&pageMask]
 }
 
-// indexLevel finds the power-of-two minCol segment prefix used for indexing.
-func indexLevel(col, minCol int) (baseSize int, baseBits uint) {
-	segments := col / minCol
+// indexLevel finds the power-of-two global_min_col segment prefix used for indexing.
+func indexLevel(col, global_min_col int) (base_size int, base_bits uint) {
+	segments := col / global_min_col
 	if segments < 1 {
 		segments = 1
 	}
@@ -70,10 +71,10 @@ func indexLevel(col, minCol int) (baseSize int, baseBits uint) {
 	pow := 1
 	for pow*2 <= segments {
 		pow *= 2
-		baseBits++
+		base_bits++
 	}
 
-	return pow * minCol, baseBits
+	return pow * global_min_col, base_bits
 }
 
 // msbValue returns the top bits of h as an integer.
@@ -84,21 +85,21 @@ func msbValue(h uint64, bits uint) uint64 {
 	return h >> (32 - bits)
 }
 
-// columnFromHash maps h to a column using minCol offsets and MSB segments.
+// columnFromHash maps h to a column using global_min_col offsets and MSB segments.
 func (s CountMinSketch) columnFromHash(h uint64) int {
-	offset := int(h % uint64(s.minCol))
+	offset := int(h % uint64(s.global_min_col))
 
-	baseIdx := int(msbValue(h, s.indexBaseBits))*s.minCol + offset
-	if s.col == s.indexBaseSize {
-		return baseIdx
+	base_idx := int(msbValue(h, s.index_base_bits))*s.global_min_col + offset
+	if s.col == s.index_base_size {
+		return base_idx
 	}
 
-	expandedIdx := int(msbValue(h, s.indexBaseBits+1))*s.minCol + offset
-	if expandedIdx >= s.indexBaseSize && expandedIdx < s.col {
-		return expandedIdx
+	expanded_idx := int(msbValue(h, s.index_base_bits+1))*s.global_min_col + offset
+	if expanded_idx >= s.index_base_size && expanded_idx < s.col {
+		return expanded_idx
 	}
 
-	return baseIdx
+	return base_idx
 }
 
 // Notice! global_min_cms_col should be identical for all CMS in the same data source!
@@ -118,13 +119,10 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 		col = CM_COL_NO
 	}
 
-	minCol := global_min_cms_col
+	global_min_col := global_min_cms_col
 
-	expandFrom := col - minCol
-	if expandFrom < 0 {
-		expandFrom = 0
-	}
-	indexBaseSize, indexBaseBits := indexLevel(col, minCol)
+	index_base_size, index_base_bits := indexLevel(col, global_min_col)
+	expand_from := col - index_base_size
 
 	if len(seed1) < row {
 		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
@@ -152,14 +150,15 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 	}
 
 	s = CountMinSketch{
-		row:           row,
-		col:           col,
-		n:             n,
-		pages:         pages,
-		seed:          seed,
-		minCol:        minCol,
-		indexBaseSize: indexBaseSize,
-		indexBaseBits: indexBaseBits,
+		row:             row,
+		col:             col,
+		n:               n,
+		pages:           pages,
+		seed:            seed,
+		global_min_col:  global_min_col,
+		index_base_size: index_base_size,
+		index_base_bits: index_base_bits,
+		expand_from:     expand_from,
 	}
 
 	return s, nil
@@ -270,17 +269,38 @@ func (s CountMinSketch) CMProcessingWithHashResults(key string, value float64) [
 
 	return pos
 }
-
 func (s *CountMinSketch) Expand(additionalSize int) error {
+	if additionalSize < 0 {
+		return errors.New("CountMinSketch Expand: additionalSize should be non-negative")
+	}
+	if additionalSize == 0 {
+		return nil
+	}
+	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
+		return errors.New("CountMinSketch Expand: sketch is not initialized")
+	}
+	if additionalSize > CM_COL_NO-s.col {
+		return errors.New("CountMinSketch Expand: requested column count exceeds maximum")
+	}
 
 	oldCol := s.col
 	newCol := oldCol + additionalSize
 	oldN := s.n
 	newN := s.row * newCol
 
-	sourceStart := s.expandFrom
-	if sourceStart < 0 || sourceStart >= oldCol {
-		return errors.New("CountMinSketch Expand: invalid expand source index")
+	copySrc := make([]int, additionalSize)
+	baseSize, _ := indexLevel(oldCol, s.global_min_col)
+	srcCol := oldCol - baseSize // len(seg2)
+
+	for i := 0; i < additionalSize; i++ {
+		copySrc[i] = srcCol
+
+		srcCol++
+		if srcCol == baseSize {
+			// seg2 has filled seg1, so the whole array becomes the next seg1.
+			baseSize *= 2
+			srcCol = 0
+		}
 	}
 
 	total := 3*newN + 2*s.row
@@ -295,49 +315,48 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 
 	oldPages := s.pages
 
-	for region := 0; region < 3; region++ {
-		oldRegionOff := region * oldN
-		newRegionOff := region * newN
+	at := func(pages [][]float64, i int) float64 {
+		return pages[i>>pageShift][i&pageMask]
+	}
+	set := func(pages [][]float64, i int, v float64) {
+		pages[i>>pageShift][i&pageMask] = v
+	}
 
+	oldRegionOff := [3]int{0, oldN, 2 * oldN}
+	newRegionOff := [3]int{0, newN, 2 * newN}
+
+	for region := 0; region < 3; region++ {
 		for r := 0; r < s.row; r++ {
-			oldRowOff := oldRegionOff + r*oldCol
-			newRowOff := newRegionOff + r*newCol
+			oldBase := oldRegionOff[region] + r*oldCol
+			newBase := newRegionOff[region] + r*newCol
 
 			for c := 0; c < oldCol; c++ {
-				oldIdx := oldRowOff + c
-				newIdx := newRowOff + c
-
-				newPages[newIdx>>pageShift][newIdx&pageMask] =
-					oldPages[oldIdx>>pageShift][oldIdx&pageMask]
+				set(newPages, newBase+c, at(oldPages, oldBase+c))
 			}
 
-			for c := oldCol; c < newCol; c++ {
-				sourceCol := sourceStart + (c - oldCol)
-				sourceIdx := newRowOff + sourceCol
-				newIdx := newRowOff + c
-
-				newPages[newIdx>>pageShift][newIdx&pageMask] =
-					newPages[sourceIdx>>pageShift][sourceIdx&pageMask]
+			for i, src := range copySrc {
+				dst := oldCol + i
+				set(newPages, newBase+dst, at(newPages, newBase+src))
 			}
 		}
 	}
 
 	l1Off := 3 * newN
-	l2Off := 3*newN + s.row
+	l2Off := l1Off + s.row
 
 	for r := 0; r < s.row; r++ {
-		var rowL1, rowL2 float64
-		rowOff := r * newCol
+		rowBase := r * newCol
 
+		var l1 float64
+		var l2 float64
 		for c := 0; c < newCol; c++ {
-			idx := rowOff + c
-			v := newPages[idx>>pageShift][idx&pageMask]
-			rowL1 += v
-			rowL2 += v * v
+			v := at(newPages, rowBase+c)
+			l1 += v
+			l2 += v * v
 		}
 
-		newPages[(l1Off+r)>>pageShift][(l1Off+r)&pageMask] = rowL1
-		newPages[(l2Off+r)>>pageShift][(l2Off+r)&pageMask] = rowL2
+		set(newPages, l1Off+r, l1)
+		set(newPages, l2Off+r, l2)
 	}
 
 	for i := range oldPages {
@@ -349,8 +368,8 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	s.col = newCol
 	s.n = newN
 	s.pages = newPages
-	s.indexBaseSize, s.indexBaseBits = indexLevel(newCol, s.minCol)
-	s.expandFrom = sourceStart + additionalSize
+	s.index_base_size, s.index_base_bits = indexLevel(newCol, s.global_min_col)
+	s.expand_from = newCol - s.index_base_size
 
 	return nil
 }

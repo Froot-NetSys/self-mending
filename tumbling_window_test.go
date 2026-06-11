@@ -8,14 +8,14 @@ import (
 
 func baseConfig() TumblingConfig {
 	return TumblingConfig{
-		WindowSize:         100,
-		Origin:             0,
-		Row:                4,
-		Seed1:              testSeeds(4),
-		SplitSeed:          0x1234,
-		InitCol:            64,
-		Retain:             3,
-		global_min_cms_col: 16,
+		WindowSize:      100,
+		Origin:          0,
+		Row:             4,
+		Seed1:           testSeeds(4),
+		SplitSeed:       0x1234,
+		InitCol:         64,
+		Retain:          3,
+		GlobalMinCMSCol: 16,
 	}
 }
 
@@ -192,7 +192,7 @@ func TestKeyFuncCustom(t *testing.T) {
 func TestAdaptGrowsUnderCollision(t *testing.T) {
 	cfg := baseConfig()
 	cfg.InitCol = 8 // tiny -> heavy collisions
-	cfg.global_min_cms_col = 8
+	cfg.GlobalMinCMSCol = 8
 	cfg.MaxCol = 4096
 	cfg.TargetError = 1.0
 	m := newManager(t, cfg)
@@ -267,7 +267,7 @@ func TestProportionalControllerFactor(t *testing.T) {
 func TestProportionalControllerAdapts(t *testing.T) {
 	cfg := baseConfig()
 	cfg.InitCol = 8
-	cfg.global_min_cms_col = 8
+	cfg.GlobalMinCMSCol = 8
 	cfg.MaxCol = 4096
 	cfg.TargetError = 1.0
 	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)

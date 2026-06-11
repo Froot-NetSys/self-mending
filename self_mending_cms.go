@@ -48,6 +48,16 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	if col%numSubSketches != 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col should be divisible by numSubSketches")
 	}
+	// Each sub-sketch gets global_min_cms_col/numSubSketches as its segment size, so
+	// the value must be positive and divide evenly — otherwise integer truncation
+	// would silently give the sub-sketches a different routing granularity (or zero,
+	// which then panics inside NewCountMinSketch).
+	if global_min_cms_col <= 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: global_min_cms_col should be positive")
+	}
+	if global_min_cms_col%numSubSketches != 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: global_min_cms_col should be divisible by numSubSketches")
+	}
 
 	subCol := col / numSubSketches
 	if subCol <= 0 {

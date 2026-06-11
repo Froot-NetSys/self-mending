@@ -45,6 +45,10 @@ type CountMinSketch struct {
 	// 4*global_min_col uses 2 bits.
 	index_base_bits uint
 
+	// routing_depth is the fixed number of most-significant hash bits reserved for
+	// segment routing, sized for the maximum sketch width (CM_COL_NO). It is constant
+	// for a sketch's lifetime — independent of the current col — so that the segment a
+	// key routes to stays stable as the sketch is expanded. See routingSegment.
 	routing_depth uint
 }
 
@@ -75,31 +79,6 @@ func indexLevel(col, global_min_col int) (base_size int, base_bits uint) {
 	return pow * global_min_col, base_bits
 }
 
-// msbValue returns the top bits of h as an integer.
-func msbValue(h uint64, bits uint) uint64 {
-	if bits == 0 {
-		return 0
-	}
-	return h >> (32 - bits)
-}
-
-// columnFromHash maps h to a column using global_min_col offsets and MSB segments.
-/*func (s CountMinSketch) columnFromHash(h uint64) int {
-	offset := int(h % uint64(s.global_min_col))
-
-	base_idx := int(msbValue(h, s.index_base_bits))*s.global_min_col + offset
-	if s.col == s.index_base_size {
-		return base_idx
-	}
-
-	expanded_idx := int(msbValue(h, s.index_base_bits+1))*s.global_min_col + offset
-	if expanded_idx >= s.index_base_size && expanded_idx < s.col {
-		return expanded_idx
-	}
-
-	return base_idx
-}*/
-
 // columnFromHash maps h to a column using global_min_col offsets and the same
 // routing order used by Expand.
 //
@@ -129,6 +108,14 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
+	}
+
+	// global_min_cms_col is the segment size of the expandable index scheme and is
+	// used as a divisor/modulus in indexLevel and columnFromHash. Reject non-positive
+	// values explicitly here: otherwise a zero (the default when a caller forgets to
+	// set it) reaches indexLevel and panics with an integer divide-by-zero.
+	if global_min_cms_col <= 0 {
+		return CountMinSketch{}, errors.New("CountMinSketch New: global_min_cms_col should be positive.")
 	}
 
 	if global_min_cms_col > col {

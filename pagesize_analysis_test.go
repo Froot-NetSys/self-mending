@@ -34,15 +34,15 @@ func modelAlloc(row, col, pageSize int) (pageBytes, tableBytes, usefulBytes int)
 func buildAdaptedPopulation(t *testing.T) []subSize {
 	t.Helper()
 	cfg := TumblingConfig{
-		WindowSize:         1000,
-		Origin:             0,
-		Row:                CM_ROW_NO,
-		Seed1:              testSeeds(CM_ROW_NO),
-		SplitSeed:          0x1234,
-		InitCol:            64,
-		MaxCol:             2 * CM_COL_NO,
-		Retain:             4,
-		global_min_cms_col: 16,
+		WindowSize:      1000,
+		Origin:          0,
+		Row:             CM_ROW_NO,
+		Seed1:           testSeeds(CM_ROW_NO),
+		SplitSeed:       0x1234,
+		InitCol:         64,
+		MaxCol:          2 * CM_COL_NO,
+		Retain:          4,
+		GlobalMinCMSCol: 16,
 	}
 	m, err := NewTumblingWindowManager(cfg)
 	if err != nil {

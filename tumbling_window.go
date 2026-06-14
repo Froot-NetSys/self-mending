@@ -361,6 +361,40 @@ func (s *WindowedSeries) windowAt(t int64) *TumblingWindow {
 	return nil
 }
 
+// unseenError aggregates the self-measured unseen error across all of the
+// series' live windows (the retained closed ring plus the current window),
+// weighting each window by its sample count.
+//
+// Every insertion produces exactly one unseen-error sample — the sibling
+// sub-sketch cross-probe in SelfMendingCMProcessing — so a window's sample
+// count is its unseen-sample count, and this weighted mean is the
+// sample-weighted mean of every sub-sketch's unseen error across the whole
+// series. It is therefore a query-free measure of how occupied the series'
+// sub-sketches are: the value is maintained incrementally on insertion and read
+// back here without probing any key.
+//
+// ewma selects the EWMA variant; otherwise the running average. It returns the
+// weighted sum and the total weight (so callers can combine series without
+// re-walking the windows); divide one by the other for the mean.
+func (s *WindowedSeries) unseenError(ewma bool) (weighted float64, total uint64) {
+	acc := func(w *TumblingWindow) {
+		if w == nil || w.samples == 0 {
+			return
+		}
+		e := w.cms.WeightedAvgUnseenError()
+		if ewma {
+			e = w.cms.WeightedAvgEWMAUnseenError()
+		}
+		weighted += e * float64(w.samples)
+		total += w.samples
+	}
+	for _, w := range s.closed {
+		acc(w)
+	}
+	acc(s.cur)
+	return weighted, total
+}
+
 // TumblingWindowManager is the top-level entry point: it routes incoming
 // samples to per-series tumbling windows and answers queries against them.
 type TumblingWindowManager struct {
@@ -494,6 +528,35 @@ func (m *TumblingWindowManager) WindowStatsAt(seriesID string, t int64) (WindowS
 		return WindowStats{}, false
 	}
 	return w.stats(), true
+}
+
+// WeightedAvgEWMAUnseenError returns the series-level self-measured unseen error
+// for seriesID: the sample-count-weighted mean of the EWMA unseen error across
+// the series' retained windows (current + closed ring). It is the per-series
+// analog of WindowStats.WeightedAvgEWMAUnseenError and, like it, needs no query
+// — the value is accumulated on every insertion. The bool is false if the series
+// is unknown or has received no samples.
+func (m *TumblingWindowManager) WeightedAvgEWMAUnseenError(seriesID string) (float64, bool) {
+	return seriesUnseenError(m.series[seriesID], true)
+}
+
+// WeightedAvgUnseenError is WeightedAvgEWMAUnseenError using the running-average
+// unseen error instead of the EWMA.
+func (m *TumblingWindowManager) WeightedAvgUnseenError(seriesID string) (float64, bool) {
+	return seriesUnseenError(m.series[seriesID], false)
+}
+
+// seriesUnseenError returns the sample-weighted mean unseen error for s, or
+// (0, false) when s is nil or has no samples.
+func seriesUnseenError(s *WindowedSeries, ewma bool) (float64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	weighted, total := s.unseenError(ewma)
+	if total == 0 {
+		return 0, false
+	}
+	return weighted / float64(total), true
 }
 
 // DroppedLate returns how many late samples have been dropped for seriesID.

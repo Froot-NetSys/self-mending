@@ -350,6 +350,33 @@ func (ps *SelfMendingSketches) WindowStatsAt(lset labels.Labels, t int64) (Windo
 	return w.stats(), true
 }
 
+// WeightedAvgEWMAUnseenError returns the series-level self-measured unseen error
+// for lset: the sample-count-weighted mean of the EWMA unseen error across the
+// series' retained windows (current + closed ring). It is the per-series analog
+// of WindowStats.WeightedAvgEWMAUnseenError and, like it, requires no query —
+// the value is accumulated on every insertion via the sibling-sub-sketch probe
+// in SelfMendingCMProcessing, so it is available even for an insertion-only
+// workload. The bool is false if the series is unknown or has no samples.
+func (ps *SelfMendingSketches) WeightedAvgEWMAUnseenError(lset labels.Labels) (float64, bool) {
+	return ps.seriesUnseenError(lset, true)
+}
+
+// WeightedAvgUnseenError is WeightedAvgEWMAUnseenError using the running-average
+// unseen error instead of the EWMA.
+func (ps *SelfMendingSketches) WeightedAvgUnseenError(lset labels.Labels) (float64, bool) {
+	return ps.seriesUnseenError(lset, false)
+}
+
+func (ps *SelfMendingSketches) seriesUnseenError(lset labels.Labels, ewma bool) (float64, bool) {
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return 0, false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return seriesUnseenError(s.windows, ewma)
+}
+
 // OldestTimestamp returns the first timestamp ingested for series lset, or
 // (-1, false) if the series is unknown or has received no samples.
 func (ps *SelfMendingSketches) OldestTimestamp(lset labels.Labels) (int64, bool) {

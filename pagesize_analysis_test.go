@@ -34,14 +34,15 @@ func modelAlloc(row, col, pageSize int) (pageBytes, tableBytes, usefulBytes int)
 func buildAdaptedPopulation(t *testing.T) []subSize {
 	t.Helper()
 	cfg := TumblingConfig{
-		WindowSize: 1000,
-		Origin:     0,
-		Row:        CM_ROW_NO,
-		Seed1:      testSeeds(CM_ROW_NO),
-		SplitSeed:  0x1234,
-		InitCol:    64,
-		MaxCol:     2 * CM_COL_NO,
-		Retain:     4,
+		WindowSize:      1000,
+		Origin:          0,
+		Row:             CM_ROW_NO,
+		Seed1:           testSeeds(CM_ROW_NO),
+		SplitSeed:       0x1234,
+		InitCol:         64,
+		MaxCol:          2 * CM_COL_NO,
+		Retain:          4,
+		GlobalMinCMSCol: 16,
 	}
 	m, err := NewTumblingWindowManager(cfg)
 	if err != nil {
@@ -110,7 +111,7 @@ func itoa(i int) string {
 	return string(b[p:])
 }
 
-func kib(b int) float64  { return float64(b) / 1024 }
+func kib(b int) float64 { return float64(b) / 1024 }
 func pct(part, whole int) float64 {
 	if whole == 0 {
 		return 0
@@ -181,7 +182,7 @@ func TestPageSizeRealHeap(t *testing.T) {
 
 	live := make([]CountMinSketch, len(pop))
 	for i, s := range pop {
-		cms, err := NewCountMinSketch(s.row, s.col, seeds)
+		cms, err := NewCountMinSketch(s.row, s.col, seeds, s.col)
 		if err != nil {
 			t.Fatal(err)
 		}

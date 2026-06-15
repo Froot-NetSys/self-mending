@@ -28,8 +28,8 @@ func NewSelfMeasuringCountMinSketch(
 	col int,
 	seed1 []uint32,
 	splitSeed uint32,
-) (SelfMendingCountMinSketch, error) {
-	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed)
+	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
+	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed, global_min_cms_col)
 }
 
 func NewSelfMeasuringCountMinSketchWithSubSketches(
@@ -38,7 +38,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	numSubSketches int,
 	seed1 []uint32,
 	splitSeed uint32,
-) (SelfMendingCountMinSketch, error) {
+	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")
 	}
@@ -47,6 +47,16 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	}
 	if col%numSubSketches != 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col should be divisible by numSubSketches")
+	}
+	// Each sub-sketch gets global_min_cms_col/numSubSketches as its segment size, so
+	// the value must be positive and divide evenly — otherwise integer truncation
+	// would silently give the sub-sketches a different routing granularity (or zero,
+	// which then panics inside NewCountMinSketch).
+	if global_min_cms_col <= 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: global_min_cms_col should be positive")
+	}
+	if global_min_cms_col%numSubSketches != 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: global_min_cms_col should be divisible by numSubSketches")
 	}
 
 	subCol := col / numSubSketches
@@ -64,7 +74,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed1)
+		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col/numSubSketches)
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()

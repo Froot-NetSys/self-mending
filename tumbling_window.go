@@ -117,7 +117,8 @@ func (c proportionalErrController) NextCol(prev WindowStats) int {
 	if factor > c.maxFactor {
 		factor = c.maxFactor
 	}
-	return int(float64(col) * factor)
+	col = int(float64(col) * factor)
+	return col
 }
 
 // NewProportionalErrController returns an AdaptPolicy that sizes the next
@@ -152,6 +153,13 @@ type TumblingConfig struct {
 	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
 
 	Retain int // number of closed windows kept queryable per series (>= 0)
+
+	// GlobalMinCMSCol is the segment size of the expandable index scheme, shared by
+	// every sketch in this series. Exported because callers outside the package must
+	// set it; left at its zero value it would reach NewCountMinSketch as 0 and panic
+	// (integer divide-by-zero in indexLevel). Must be positive and, since the
+	// self-mending sketch splits it across sub-sketches, divisible by their count.
+	GlobalMinCMSCol int
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
 	Adapt      AdaptPolicy // nil => default target-error width controller
@@ -205,7 +213,7 @@ func (w *TumblingWindow) EstimateSum2(key string) float64 {
 func (w *TumblingWindow) stats() WindowStats {
 	return WindowStats{
 		Index:                      w.index,
-		Col:                        w.cms.SubSketchCol() * 2,
+		Col:                        w.cms.SubSketchCol() * w.cms.NumSubSketches(),
 		Row:                        w.cms.Row(),
 		Samples:                    w.samples,
 		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
@@ -239,7 +247,7 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
 	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	if err != nil {
 		return err
 	}
@@ -446,6 +454,16 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 
 	if cfg.Retain < 0 {
 		cfg.Retain = 0
+	}
+	// Segment size of the expandable index scheme. Default to CM_MIN_COL_NO so that
+	// callers that don't care about expansion still get a valid (non-zero) value
+	// instead of a divide-by-zero deeper in NewCountMinSketch. Round up to an even
+	// number because the self-mending sketch splits it across two sub-sketches.
+	if cfg.GlobalMinCMSCol <= 0 {
+		cfg.GlobalMinCMSCol = CM_MIN_COL_NO
+	}
+	if cfg.GlobalMinCMSCol%2 != 0 {
+		cfg.GlobalMinCMSCol++
 	}
 	if cfg.TargetError <= 0 {
 		cfg.TargetError = 1.0

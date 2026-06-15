@@ -1,0 +1,111 @@
+package self_mending
+
+import "testing"
+
+func hashWithRoutingSuffix(suffix uint64, offset uint64, globalMinCol int) uint64 {
+	h := suffix << (32 - routingDepth(globalMinCol))
+
+	return h + offset
+}
+
+func TestColumnFromHashUsesFixedRoutingSuffix(t *testing.T) {
+	globalMinCol := 4
+	routing_depth := routingDepth(globalMinCol)
+
+	tests := []struct {
+		name          string
+		col           int
+		routingSuffix uint64
+		routingBits   uint
+		offset        uint64
+		want          int
+	}{
+		{
+			name:          "one segment uses only offset",
+			col:           4,
+			routingSuffix: 0b111,
+			routingBits:   3,
+			offset:        2,
+			want:          2,
+		},
+		{
+			name:          "two segments uses bit t equals zero",
+			col:           8,
+			routingSuffix: 0b0,
+			routingBits:   1,
+			offset:        1,
+			want:          1,
+		},
+		{
+			name:          "two segments uses bit t equals one",
+			col:           8,
+			routingSuffix: 0b1,
+			routingBits:   1,
+			offset:        1,
+			want:          5,
+		},
+		{
+			name:          "four segments uses t-1 concatenated with t",
+			col:           16,
+			routingSuffix: 0b10,
+			routingBits:   2,
+			offset:        3,
+			want:          11,
+		},
+		{
+			name:          "four segments suffix 01 maps to segment 1",
+			col:           16,
+			routingSuffix: 0b01,
+			routingBits:   2,
+			offset:        0,
+			want:          4,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseSize, baseBits := indexLevel(tt.col, globalMinCol)
+
+			s := CountMinSketch{
+				col:             tt.col,
+				global_min_col:  globalMinCol,
+				index_base_size: baseSize,
+				index_base_bits: baseBits,
+				routing_depth:   routing_depth,
+			}
+
+			h := hashWithRoutingSuffix(tt.routingSuffix, tt.offset, globalMinCol)
+
+			if got := s.columnFromHash(h); got != tt.want {
+				t.Fatalf("columnFromHash(%032b) = %d, want %d", uint32(h), got, tt.want)
+			}
+		})
+	}
+}
+
+func TestColumnFromHashPartialExpansionFallsBackWhenExpandedColumnMissing(t *testing.T) {
+	globalMinCol := 4
+	routing_depth := routingDepth(globalMinCol)
+
+	baseSize, baseBits := indexLevel(6, globalMinCol)
+	s := CountMinSketch{
+		col:             6,
+		global_min_col:  globalMinCol,
+		index_base_size: baseSize,
+		index_base_bits: baseBits,
+		routing_depth:   routing_depth,
+	}
+
+	// Expanded segment 1, offset 1 => column 5 exists.
+	hExisting := hashWithRoutingSuffix(0b1, 1, globalMinCol)
+	if got := s.columnFromHash(hExisting); got != 5 {
+		t.Fatalf("existing expanded column = %d, want 5", got)
+	}
+
+	// Expanded segment 1, offset 3 => column 7 does not exist.
+	// Fall back to base segment 0, offset 3.
+	hMissing := hashWithRoutingSuffix(0b1, 3, globalMinCol)
+	if got := s.columnFromHash(hMissing); got != 3 {
+		t.Fatalf("missing expanded column fallback = %d, want 3", got)
+	}
+}

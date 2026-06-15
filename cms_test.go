@@ -18,17 +18,17 @@ func testSeeds(n int) []uint32 {
 
 func TestNewCountMinSketchValidation(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	if _, err := NewCountMinSketch(0, 16, seeds); err == nil {
+	if _, err := NewCountMinSketch(0, 16, seeds, 16); err == nil {
 		t.Error("expected error for row <= 0")
 	}
-	if _, err := NewCountMinSketch(3, 0, seeds); err == nil {
+	if _, err := NewCountMinSketch(3, 0, seeds, 0); err == nil {
 		t.Error("expected error for col <= 0")
 	}
 }
 
 func TestNewCountMinSketchCaps(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO+100, CM_COL_NO+100000, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO+100, CM_COL_NO+100000, seeds, CM_COL_NO+100000)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestNewCountMinSketchCaps(t *testing.T) {
 // are exact. A key that was never inserted reads back zero.
 func TestCountMinSketchSingleKeyExact(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestCountMinSketchSingleKeyExact(t *testing.T) {
 // true frequency of a key (collisions can only inflate the count).
 func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
-	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 func TestCountMinSketchPoolReuse(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 	for iter := 0; iter < 3; iter++ {
-		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
 			t.Fatalf("iter %d: New: %v", iter, err)
 		}

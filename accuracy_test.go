@@ -150,12 +150,12 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		p.subSketches,
 		seeds,
 		benchSplit,
-	)
+		CM_MIN_COL_NO*p.subSketches)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sm.FreeCountSketch()
-	plain, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+	plain, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatal(err)
 	}

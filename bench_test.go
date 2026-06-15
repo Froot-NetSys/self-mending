@@ -45,7 +45,7 @@ func benchKeys(n int) []string {
 
 func BenchmarkCMSInsert(b *testing.B) {
 	seeds := testSeeds(benchRow)
-	s, err := NewCountMinSketch(benchRow, benchCol, seeds)
+	s, err := NewCountMinSketch(benchRow, benchCol, seeds, benchCol)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func BenchmarkCMSInsert(b *testing.B) {
 
 func BenchmarkCMSEstimate(b *testing.B) {
 	seeds := testSeeds(benchRow)
-	s, err := NewCountMinSketch(benchRow, benchCol, seeds)
+	s, err := NewCountMinSketch(benchRow, benchCol, seeds, benchCol)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func BenchmarkCMSNew(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s, err := NewCountMinSketch(benchRow, benchCol, seeds)
+		s, err := NewCountMinSketch(benchRow, benchCol, seeds, benchCol)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func BenchmarkCMSNew(b *testing.B) {
 
 func BenchmarkSelfMendingInsert(b *testing.B) {
 	seeds := testSeeds(benchRow)
-	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit)
+	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit, CM_MIN_COL_NO*2)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func BenchmarkSelfMendingInsert(b *testing.B) {
 
 func BenchmarkSelfMendingEstimate(b *testing.B) {
 	seeds := testSeeds(benchRow)
-	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit)
+	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit, CM_MIN_COL_NO*2)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func BenchmarkSelfMendingNew(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit)
+		s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit, CM_MIN_COL_NO*2)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func perSketchHeap(t *testing.T, n int, construct func() func()) int64 {
 func TestCMSMemoryFootprint(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 	per := perSketchHeap(t, 100, func() func() {
-		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds)
+		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +203,7 @@ func TestCMSMemoryFootprint(t *testing.T) {
 func TestSelfMendingMemoryFootprint(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 	per := perSketchHeap(t, 100, func() func() {
-		s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, benchSplit)
+		s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, benchSplit, CM_MIN_COL_NO*2)
 		if err != nil {
 			t.Fatal(err)
 		}

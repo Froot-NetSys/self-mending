@@ -8,13 +8,14 @@ import (
 
 func baseConfig() TumblingConfig {
 	return TumblingConfig{
-		WindowSize: 100,
-		Origin:     0,
-		Row:        4,
-		Seed1:      testSeeds(4),
-		SplitSeed:  0x1234,
-		InitCol:    64,
-		Retain:     3,
+		WindowSize:      100,
+		Origin:          0,
+		Row:             4,
+		Seed1:           testSeeds(4),
+		SplitSeed:       0x1234,
+		InitCol:         64,
+		Retain:          3,
+		GlobalMinCMSCol: 16,
 	}
 }
 
@@ -191,6 +192,7 @@ func TestKeyFuncCustom(t *testing.T) {
 func TestAdaptGrowsUnderCollision(t *testing.T) {
 	cfg := baseConfig()
 	cfg.InitCol = 8 // tiny -> heavy collisions
+	cfg.GlobalMinCMSCol = 8
 	cfg.MaxCol = 4096
 	cfg.TargetError = 1.0
 	m := newManager(t, cfg)
@@ -265,6 +267,7 @@ func TestProportionalControllerFactor(t *testing.T) {
 func TestProportionalControllerAdapts(t *testing.T) {
 	cfg := baseConfig()
 	cfg.InitCol = 8
+	cfg.GlobalMinCMSCol = 8
 	cfg.MaxCol = 4096
 	cfg.TargetError = 1.0
 	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
@@ -337,7 +340,7 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 	}
 
 	cfg := baseConfig()
-	cfg.InitCol = 64
+	cfg.InitCol = CM_MIN_COL_NO
 	cfg.MinCol = 2
 	cfg.MaxCol = 4096
 	cfg.TargetError = 3.0
@@ -354,9 +357,9 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 
 	const (
 		seriesID         = "zipf"
-		numWindows       = 30
-		samplesPerWindow = 10_000
-		zipfSupport      = 1_000_000
+		numWindows       = 40
+		samplesPerWindow = 15_000
+		zipfSupport      = 5_000_000
 		zipfS            = 1.1
 		zipfV            = 1.0
 		zipfSeed         = 21

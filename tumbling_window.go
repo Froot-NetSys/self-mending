@@ -432,6 +432,12 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	}
 
 	// Width clamps: defaults and evenness.
+	if cfg.GlobalMinCMSCol <= 1 {
+		cfg.GlobalMinCMSCol = CM_MIN_COL_NO
+	}
+	if cfg.GlobalMinCMSCol%2 != 0 {
+		cfg.GlobalMinCMSCol++
+	}
 	if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
 		cfg.MaxCol = 2 * CM_COL_NO
 	}

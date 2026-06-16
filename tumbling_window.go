@@ -147,7 +147,6 @@ type TumblingConfig struct {
 	SplitSeed uint32   // seed routing keys between the two sub-sketches
 
 	InitCol int // even width of the first window (per series); must be > 0
-	MinCol  int // lower clamp for adapted width (default 2)
 	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
 
 	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
@@ -433,23 +432,14 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	}
 
 	// Width clamps: defaults and evenness.
-	if cfg.MinCol <= 0 {
-		cfg.MinCol = 2
-	}
-	if cfg.MinCol < 2 {
-		cfg.MinCol = 2
-	}
-	if cfg.MinCol%2 != 0 {
-		cfg.MinCol++
-	}
 	if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
 		cfg.MaxCol = 2 * CM_COL_NO
 	}
 	if cfg.MaxCol%2 != 0 {
 		cfg.MaxCol--
 	}
-	if cfg.MinCol > cfg.MaxCol {
-		return nil, fmt.Errorf("TumblingWindowManager: MinCol (%d) exceeds MaxCol (%d)", cfg.MinCol, cfg.MaxCol)
+	if cfg.GlobalMinCMSCol > cfg.MaxCol {
+		return nil, fmt.Errorf("TumblingWindowManager: GlobalMinCMSCol (%d) exceeds MaxCol (%d)", cfg.GlobalMinCMSCol, cfg.MaxCol)
 	}
 
 	if cfg.Retain < 0 {
@@ -607,8 +597,8 @@ func (m *TumblingWindowManager) Free() error {
 
 // normalizeCol forces col even and clamps it to [MinCol, MaxCol].
 func normalizeCol(col int, cfg *TumblingConfig) int {
-	if col < cfg.MinCol {
-		col = cfg.MinCol
+	if col < cfg.GlobalMinCMSCol {
+		col = cfg.GlobalMinCMSCol
 	}
 	if col > cfg.MaxCol {
 		col = cfg.MaxCol

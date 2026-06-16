@@ -11,20 +11,24 @@ import (
 // workload collides and the self-measured unseen error is clearly non-zero.
 func unseenSeriesConfig() TumblingConfig {
 	return TumblingConfig{
-		WindowSize:  1000,
-		Origin:      0,
-		Row:         4,
-		Seed1:       testSeeds(4),
-		SplitSeed:   0x1234,
-		InitCol:     16,
-		Retain:      8,
-		TargetError: 1.0,
+		WindowSize:      1000,
+		Origin:          0,
+		Row:             4,
+		Seed1:           testSeeds(4),
+		SplitSeed:       0x1234,
+		InitCol:         16,
+		Retain:          8,
+		TargetError:     1.0,
+		GlobalMinCMSCol: 16,
 	}
 }
 
 // skewedVal maps i to one of ~40 distinct values, skewed toward small ones, so
 // the sub-sketches collide within their narrow width.
-func skewedVal(i int) float64 { return float64((i * i) % 40) }
+
+func skewedVal(i int) float64 {
+	return float64((i * 17) % 400)
+}
 
 func TestManagerSeriesUnseenErrorMatchesWindowMean(t *testing.T) {
 	m, err := NewTumblingWindowManager(unseenSeriesConfig())

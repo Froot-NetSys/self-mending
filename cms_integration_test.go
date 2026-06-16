@@ -72,7 +72,7 @@ func TestExpandColumnHashCompatibilityFullExpansion(t *testing.T) {
 func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 	const globalMinCol = 4
 
-	s, err := NewCountMinSketch(1, 6, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 5, []uint32{1}, globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,26 +80,29 @@ func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 
 	// Layout:
 	// seg1: [3, 5, 6, 9]
-	// seg2: [20, 40]
+	// seg2: [20]
 	columnHashCompatSetCountRow(t, &s, []float64{
 		3, 5, 6, 9,
-		20, 40,
+		20,
 	})
 
 	tests := []struct {
-		name   string
-		suffix uint64
-		offset uint64
+		name     string
+		suffix   uint64
+		offset   uint64
+		afterCol int
 	}{
 		{
-			name:   "newly available expanded column copies offset 2",
-			suffix: 0b01,
-			offset: 2,
+			name:     "expanded column offset 1 becomes available after expand",
+			suffix:   0b01,
+			offset:   1,
+			afterCol: 5,
 		},
 		{
-			name:   "newly available expanded column copies offset 3",
-			suffix: 0b01,
-			offset: 3,
+			name:     "expanded column offset 2 is still missing after expand",
+			suffix:   0b01,
+			offset:   2,
+			afterCol: 2,
 		},
 	}
 
@@ -116,12 +119,12 @@ func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 		}
 	}
 
-	if err := s.Expand(2); err != nil {
+	if err := s.Expand(1); err != nil {
 		t.Fatal(err)
 	}
 
-	if s.col != 8 {
-		t.Fatalf("col after Expand = %d, want 8", s.col)
+	if s.col != 6 {
+		t.Fatalf("col after Expand = %d, want 6", s.col)
 	}
 
 	for _, tt := range tests {
@@ -131,9 +134,8 @@ func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 			afterCol := s.columnFromHash(h)
 			afterValue := columnHashCompatCountAt(&s, 0, afterCol)
 
-			wantCol := globalMinCol + int(tt.offset)
-			if afterCol != wantCol {
-				t.Fatalf("after column = %d, want %d", afterCol, wantCol)
+			if afterCol != tt.afterCol {
+				t.Fatalf("after column = %d, want %d", afterCol, tt.afterCol)
 			}
 			if afterValue != before[tt.name] {
 				t.Fatalf(
@@ -188,28 +190,35 @@ func TestExpandColumnHashCompatibilityAfterMutatingExpandedCells(t *testing.T) {
 	}{
 		{
 			name:    "mutated expanded offset 0 remains routable",
-			suffix:  0b01,
+			suffix:  0b1,
 			offset:  0,
 			wantCol: 4,
 			wantVal: 20,
 		},
 		{
-			name:    "mutated expanded offset 1 remains routable",
-			suffix:  0b00,
+			name:    "mutated expanded offset 1 (seg0) remains routable",
+			suffix:  0b0,
 			offset:  1,
 			wantCol: 1,
 			wantVal: 5,
 		},
 		{
+			name:    "mutated expanded offset 1 (seg1) remains routable",
+			suffix:  0b1,
+			offset:  1,
+			wantCol: 5,
+			wantVal: 40,
+		},
+		{
 			name:    "newly appended offset 2 copies base value",
-			suffix:  0b01,
+			suffix:  0b1,
 			offset:  2,
 			wantCol: 6,
 			wantVal: 6,
 		},
 		{
 			name:    "newly appended offset 3 copies base value",
-			suffix:  0b01,
+			suffix:  0b1,
 			offset:  3,
 			wantCol: 7,
 			wantVal: 9,
@@ -233,6 +242,248 @@ func TestExpandColumnHashCompatibilityAfterMutatingExpandedCells(t *testing.T) {
 	}
 }
 
+func TestExpandColumnHashCompatibilityAfterMutatingExpandedCellsGlobalMinCol2(t *testing.T) {
+	const globalMinCol = 2
+
+	s, err := NewCountMinSketch(1, 7, []uint32{1}, globalMinCol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.FreeCountSketch() }()
+
+	// Four 2-cell segments:
+	// segment 0: [3, 5]
+	// segment 1: [7, 11]
+	// segment 2: [13, 17]
+	// segment 3: [19, -]
+	columnHashCompatSetCountRow(t, &s, []float64{
+		3, 5,
+		7, 11,
+		13, 17,
+		19,
+	})
+
+	if err := s.Expand(5); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate the newly expanded cells:
+	// columns 8..11 were copied from columns 0..3.
+	columnHashCompatSetCountAt(&s, 0, 8, 30)
+	columnHashCompatSetCountAt(&s, 0, 9, 50)
+	columnHashCompatSetCountAt(&s, 0, 10, 70)
+	columnHashCompatSetCountAt(&s, 0, 11, 110)
+
+	if err := s.Expand(3); err != nil {
+		t.Fatal(err)
+	}
+
+	wantRow := []float64{
+		3, 5,
+		7, 11,
+		13, 17,
+		19, 11,
+		30, 50,
+		70, 110,
+		13, 17,
+		19,
+	}
+	if got := columnHashCompatReadCountRow(&s, 0); !reflect.DeepEqual(got, wantRow) {
+		t.Fatalf("row after expansions = %v, want %v", got, wantRow)
+	}
+
+	tests := []struct {
+		name    string
+		suffix  uint64
+		offset  uint64
+		wantCol int
+		wantVal float64
+	}{
+		{
+			name:    "suffix 100 offset 0 routes to mutated copy of segment 0",
+			suffix:  0b100,
+			offset:  0,
+			wantCol: 8,
+			wantVal: 30,
+		},
+		{
+			name:    "suffix 100 offset 1 routes to mutated copy of segment 0",
+			suffix:  0b100,
+			offset:  1,
+			wantCol: 9,
+			wantVal: 50,
+		},
+		{
+			name:    "suffix 101 offset 0 routes to mutated copy of segment 1",
+			suffix:  0b101,
+			offset:  0,
+			wantCol: 10,
+			wantVal: 70,
+		},
+		{
+			name:    "suffix 101 offset 1 routes to mutated copy of segment 1",
+			suffix:  0b101,
+			offset:  1,
+			wantCol: 11,
+			wantVal: 110,
+		},
+		{
+			name:    "suffix 110 offset 0 routes to final copy of segment 2",
+			suffix:  0b110,
+			offset:  0,
+			wantCol: 12,
+			wantVal: 13,
+		},
+		{
+			name:    "suffix 111 offset 1 routes to final copy of segment 3",
+			suffix:  0b111,
+			offset:  1,
+			wantCol: 7,
+			wantVal: 11,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := hashWithRoutingSuffix(tt.suffix, tt.offset, globalMinCol)
+
+			gotCol := s.columnFromHash(h)
+			if gotCol != tt.wantCol {
+				t.Fatalf("columnFromHash = %d, want %d", gotCol, tt.wantCol)
+			}
+
+			gotVal := columnHashCompatCountAt(&s, 0, gotCol)
+			if gotVal != tt.wantVal {
+				t.Fatalf("value at column %d = %v, want %v", gotCol, gotVal, tt.wantVal)
+			}
+		})
+	}
+}
+
+func TestColumnFromHashSameElementReroutesAfterExpand(t *testing.T) {
+	const globalMinCol = 4
+
+	s, err := NewCountMinSketch(1, 6, []uint32{1}, globalMinCol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.FreeCountSketch() }()
+
+	columnHashCompatSetCountRow(t, &s, []float64{
+		3, 5, 6, 9,
+		20, 40,
+	})
+
+	// suffix 01 has routing bit t = 1.
+	// With col=6, segment 1 offset 2 would be column 6, which does not exist,
+	// so the hash must fall back to base segment 0 offset 2.
+	h := hashWithRoutingSuffix(0b01, 2, globalMinCol)
+
+	beforeCol := s.columnFromHash(h)
+	if beforeCol != 2 {
+		t.Fatalf("before expand columnFromHash = %d, want 2", beforeCol)
+	}
+
+	beforeVal := columnHashCompatCountAt(&s, 0, beforeCol)
+	if beforeVal != 6 {
+		t.Fatalf("before expand value at column %d = %v, want 6", beforeCol, beforeVal)
+	}
+
+	if err := s.Expand(2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now col=8, so segment 1 offset 2 exists as column 6.
+	// Expand copied column 2 into column 6, so the same hash can safely reroute.
+	afterCol := s.columnFromHash(h)
+	if afterCol != 6 {
+		t.Fatalf("after expand columnFromHash = %d, want 6", afterCol)
+	}
+
+	afterVal := columnHashCompatCountAt(&s, 0, afterCol)
+	if afterVal != beforeVal {
+		t.Fatalf("after expand value at column %d = %v, want previous value %v", afterCol, afterVal, beforeVal)
+	}
+}
+func TestColumnFromHashSameElementReroutesWhenSuffixGrowsFromOneBitToTwoBits(t *testing.T) {
+	const globalMinCol = 2
+
+	tests := []struct {
+		name      string
+		h         uint64
+		beforeCol int
+		afterCol  int
+		wantVal   float64
+	}{
+		{
+			name:      "suffix 10 moves from segment 0 to copy of segment 0",
+			h:         hashWithRoutingSuffix(0b10, 1, globalMinCol),
+			beforeCol: 1,
+			afterCol:  5,
+			wantVal:   5,
+		},
+		{
+			name:      "suffix 01 stays in segment 1",
+			h:         hashWithRoutingSuffix(0b01, 1, globalMinCol),
+			beforeCol: 3,
+			afterCol:  3,
+			wantVal:   11,
+		},
+		{
+			name:      "suffix 11 moves from segment 1 to copy of segment 1",
+			h:         hashWithRoutingSuffix(0b11, 1, globalMinCol),
+			beforeCol: 3,
+			afterCol:  7,
+			wantVal:   11,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := NewCountMinSketch(1, 4, []uint32{1}, globalMinCol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.FreeCountSketch() }()
+
+			// Two 2-cell segments:
+			// segment 0: [3, 5]
+			// segment 1: [7, 11]
+			columnHashCompatSetCountRow(t, &s, []float64{
+				3, 5,
+				7, 11,
+			})
+
+			beforeCol := s.columnFromHash(tt.h)
+			if beforeCol != tt.beforeCol {
+				t.Fatalf("before expand columnFromHash = %d, want %d", beforeCol, tt.beforeCol)
+			}
+
+			beforeVal := columnHashCompatCountAt(&s, 0, beforeCol)
+			if beforeVal != tt.wantVal {
+				t.Fatalf("before expand value at column %d = %v, want %v", beforeCol, beforeVal, tt.wantVal)
+			}
+
+			if err := s.Expand(4); err != nil {
+				t.Fatal(err)
+			}
+
+			if s.col != 8 {
+				t.Fatalf("col after Expand = %d, want 8", s.col)
+			}
+
+			afterCol := s.columnFromHash(tt.h)
+			if afterCol != tt.afterCol {
+				t.Fatalf("after expand columnFromHash = %d, want %d", afterCol, tt.afterCol)
+			}
+
+			afterVal := columnHashCompatCountAt(&s, 0, afterCol)
+			if afterVal != beforeVal {
+				t.Fatalf("after expand value at column %d = %v, want previous value %v", afterCol, afterVal, beforeVal)
+			}
+		})
+	}
+}
 func columnHashCompatSetCountRow(t *testing.T, s *CountMinSketch, vals []float64) {
 	t.Helper()
 

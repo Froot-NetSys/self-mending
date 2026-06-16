@@ -344,8 +344,9 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 	cfg.MinCol = 2
 	cfg.MaxCol = 4096
 	cfg.TargetError = 3.0
+	cfg.GlobalMinCMSCol = CM_MIN_COL_NO
 	cfg.Retain = 4
-	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
+	//cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
 	// Keep cfg.Adapt nil so the default targetErrController is used.
 
 	m := newManager(t, cfg)

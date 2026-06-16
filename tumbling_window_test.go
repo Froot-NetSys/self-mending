@@ -51,9 +51,6 @@ func TestConfigValidation(t *testing.T) {
 
 func TestDefaultsApplied(t *testing.T) {
 	m := newManager(t, baseConfig())
-	if m.cfg.MinCol != 2 {
-		t.Errorf("MinCol default = %d, want 2", m.cfg.MinCol)
-	}
 	if m.cfg.MaxCol != 2*CM_COL_NO {
 		t.Errorf("MaxCol default = %d, want %d", m.cfg.MaxCol, 2*CM_COL_NO)
 	}
@@ -218,7 +215,6 @@ func TestAdaptGrowsUnderCollision(t *testing.T) {
 func TestAdaptShrinksWhenClean(t *testing.T) {
 	cfg := baseConfig()
 	cfg.InitCol = 256
-	cfg.MinCol = 2
 	cfg.TargetError = 1.0
 	m := newManager(t, cfg)
 
@@ -288,7 +284,7 @@ func TestProportionalControllerAdapts(t *testing.T) {
 }
 
 func TestNormalizeCol(t *testing.T) {
-	cfg := &TumblingConfig{MinCol: 4, MaxCol: 100}
+	cfg := &TumblingConfig{MaxCol: 100, GlobalMinCMSCol: 4}
 	cases := []struct{ in, want int }{
 		{1, 4},     // below min
 		{3, 4},     // below min (odd)
@@ -341,12 +337,11 @@ func TestTumblingZipfPrintsAdaptation(t *testing.T) {
 
 	cfg := baseConfig()
 	cfg.InitCol = CM_MIN_COL_NO
-	cfg.MinCol = 2
 	cfg.MaxCol = 4096
 	cfg.TargetError = 3.0
 	cfg.GlobalMinCMSCol = CM_MIN_COL_NO
 	cfg.Retain = 4
-	//cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
+	cfg.Adapt = NewProportionalErrController(cfg.TargetError, 0, 0)
 	// Keep cfg.Adapt nil so the default targetErrController is used.
 
 	m := newManager(t, cfg)

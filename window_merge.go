@@ -1,0 +1,123 @@
+package self_mending
+
+import "github.com/prometheus/prometheus/model/labels"
+
+// MergedRange is the result of merging the windows of one series that overlap a
+// query range.
+//
+// Stats are aggregated directly from the per-window state and are always exact
+// and available: Samples is the summed sample count and the unseen-error fields
+// are sample-weighted across the contributing windows. This is enough to answer
+// count_over_time / sum_over_time and to report the range's self-measured error
+// without a merged sketch.
+//
+// Sketch is the single self-mending sketch covering the whole range, for
+// per-key point estimates over the range. It is only populated when HasSketch is
+// true; while Merge is a stub HasSketch is false for any multi-window range (a
+// single-window range merges trivially, so HasSketch is true there).
+type MergedRange struct {
+	Stats     WindowStats
+	Sketch    SelfMendingCountMinSketch
+	HasSketch bool
+	Windows   int // number of windows that contributed
+}
+
+// windowsOverlapping returns the series' live windows (retained closed ring plus
+// the current window) whose [start, end) intersects [mint, maxt], oldest first.
+func (s *WindowedSeries) windowsOverlapping(mint, maxt int64) []*TumblingWindow {
+	var out []*TumblingWindow
+	add := func(w *TumblingWindow) {
+		if w != nil && w.start <= maxt && w.end > mint {
+			out = append(out, w)
+		}
+	}
+	for _, w := range s.closed {
+		add(w)
+	}
+	add(s.cur)
+	return out
+}
+
+// mergeRange merges every window of s overlapping [mint, maxt] into a single
+// MergedRange. The sample count and sample-weighted unseen error are aggregated
+// directly (exact, no sketch combine needed), so they are valid even while the
+// sketch Merge is a stub. The merged sketch itself is delegated to Merge and
+// populated only when that succeeds. The bool is false when no window overlaps
+// the range.
+func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
+	wins := s.windowsOverlapping(mint, maxt)
+	if len(wins) == 0 {
+		return MergedRange{}, false
+	}
+
+	var (
+		samples      uint64
+		weightedAvg  float64 // sum(WeightedAvgUnseenError * samples)
+		weightedEWMA float64 // sum(WeightedAvgEWMAUnseenError * samples)
+		maxCol, row  int
+		lastIndex    int64
+	)
+	sketches := make([]SelfMendingCountMinSketch, 0, len(wins))
+	for _, w := range wins {
+		sketches = append(sketches, w.cms)
+		samples += w.samples
+		if w.samples > 0 {
+			weightedAvg += w.cms.WeightedAvgUnseenError() * float64(w.samples)
+			weightedEWMA += w.cms.WeightedAvgEWMAUnseenError() * float64(w.samples)
+		}
+		if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
+			maxCol = col
+		}
+		row = w.cms.Row()
+		lastIndex = w.index
+	}
+
+	// Col/Row describe the merged sketch's effective shape. Width varies per
+	// window under adaptation; report the widest (the merged sketch is at least
+	// as wide), which is also what an epsilon = e/(col/2) bound should use.
+	stats := WindowStats{
+		Index:   lastIndex,
+		Col:     maxCol,
+		Row:     row,
+		Samples: samples,
+	}
+	if samples > 0 {
+		stats.WeightedAvgUnseenError = weightedAvg / float64(samples)
+		stats.WeightedAvgEWMAUnseenError = weightedEWMA / float64(samples)
+	}
+
+	merged := MergedRange{Stats: stats, Windows: len(wins)}
+	// Wire the (currently stubbed) sketch combine: a single-window range returns
+	// the lone sketch; a multi-window range yields ErrMergeNotImplemented until
+	// the merge PR lands, in which case we simply leave HasSketch false.
+	if sk, err := Merge(sketches); err == nil {
+		merged.Sketch = sk
+		merged.HasSketch = true
+	}
+	return merged, true
+}
+
+// MergeRange merges the windows of seriesID overlapping [mint, maxt]. The bool
+// is false if the series is unknown or has no window in the range.
+func (m *TumblingWindowManager) MergeRange(seriesID string, mint, maxt int64) (MergedRange, bool) {
+	s := m.series[seriesID]
+	if s == nil {
+		return MergedRange{}, false
+	}
+	return s.mergeRange(mint, maxt)
+}
+
+// MergeRange merges the windows of series lset overlapping [mint, maxt] into a
+// single MergedRange (summed samples and sample-weighted unseen error, plus a
+// merged sketch when Merge is available). It is the per-series, query-range
+// analog of WindowStatsAt. The bool is false if the series is unknown or no
+// retained window overlaps the range.
+func (ps *SelfMendingSketches) MergeRange(lset labels.Labels, mint, maxt int64) (MergedRange, bool) {
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return MergedRange{}, false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.windows.mergeRange(mint, maxt)
+}

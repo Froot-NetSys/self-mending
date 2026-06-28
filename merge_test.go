@@ -192,3 +192,156 @@ func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 		}
 	}
 }
+
+func TestMergeSelfMendingCountMinSketchesSameSizeValidation(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	if err := mergeSelfMendingCountMinSketchesSameSize(nil, b); err == nil {
+		t.Fatalf("merge nil destination error = nil, want error")
+	}
+
+	diffRow := testNewSelfMendingCMS(t, 3, 8, 2, seeds, 12345, 4)
+	defer func() { _ = diffRow.FreeCountSketch() }()
+	if err := mergeSelfMendingCountMinSketchesSameSize(&a, diffRow); err == nil {
+		t.Fatalf("merge different row count error = nil, want error")
+	}
+
+	diffSubCol := testNewSelfMendingCMS(t, 2, 12, 2, seeds, 12345, 4)
+	defer func() { _ = diffSubCol.FreeCountSketch() }()
+	if err := mergeSelfMendingCountMinSketchesSameSize(&a, diffSubCol); err == nil {
+		t.Fatalf("merge different subCol error = nil, want error")
+	}
+
+	diffSplitSeed := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 99999, 4)
+	defer func() { _ = diffSplitSeed.FreeCountSketch() }()
+	if err := mergeSelfMendingCountMinSketchesSameSize(&a, diffSplitSeed); err == nil {
+		t.Fatalf("merge different split seed error = nil, want error")
+	}
+
+	malformed := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = malformed.FreeCountSketch() }()
+	malformed.unseenSum = malformed.unseenSum[:1]
+	if err := mergeSelfMendingCountMinSketchesSameSize(&a, malformed); err == nil {
+		t.Fatalf("merge malformed unseen state error = nil, want error")
+	}
+}
+
+func TestMergeSelfMendingCountMinSketchesSameSizeMergesCMSAndUnseenState(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	testSetCMSRows(t, &a.cm[0], [][]float64{
+		{1, 2, 3, 4},
+		{5, 6, 7, 8},
+	})
+	testSetCMSRows(t, &b.cm[0], [][]float64{
+		{10, 20, 30, 40},
+		{50, 60, 70, 80},
+	})
+
+	testSetCMSRows(t, &a.cm[1], [][]float64{
+		{9, 8, 7, 6},
+		{5, 4, 3, 2},
+	})
+	testSetCMSRows(t, &b.cm[1], [][]float64{
+		{90, 80, 70, 60},
+		{50, 40, 30, 20},
+	})
+
+	a.unseenSum = []float64{12, 30}
+	a.unseenSamples = []uint64{3, 5}
+	a.EWMAUnseenAvg = []float64{2, 4}
+
+	b.unseenSum = []float64{8, 10}
+	b.unseenSamples = []uint64{1, 15}
+	b.EWMAUnseenAvg = []float64{10, 8}
+
+	if err := mergeSelfMendingCountMinSketchesSameSize(&a, b); err != nil {
+		t.Fatalf("mergeSelfMendingCountMinSketchesSameSize: %v", err)
+	}
+
+	wantCM0 := [][]float64{
+		{11, 22, 33, 44},
+		{55, 66, 77, 88},
+	}
+	wantCM1 := [][]float64{
+		{99, 88, 77, 66},
+		{55, 44, 33, 22},
+	}
+
+	testHelpersAssertRows(t, &a.cm[0], testHelpersCount, wantCM0)
+	testHelpersAssertRows(t, &a.cm[0], testHelpersSum, testHelpersScale2D(wantCM0, 10))
+	testHelpersAssertRows(t, &a.cm[0], testHelpersSum2, testHelpersScale2D(wantCM0, 100))
+	testHelpersAssertNorms(t, &a.cm[0], wantCM0)
+
+	testHelpersAssertRows(t, &a.cm[1], testHelpersCount, wantCM1)
+	testHelpersAssertRows(t, &a.cm[1], testHelpersSum, testHelpersScale2D(wantCM1, 10))
+	testHelpersAssertRows(t, &a.cm[1], testHelpersSum2, testHelpersScale2D(wantCM1, 100))
+	testHelpersAssertNorms(t, &a.cm[1], wantCM1)
+
+	if a.unseenSum[0] != 20 || a.unseenSum[1] != 40 {
+		t.Fatalf("unseenSum = %v, want [20 40]", a.unseenSum)
+	}
+	if a.unseenSamples[0] != 4 || a.unseenSamples[1] != 20 {
+		t.Fatalf("unseenSamples = %v, want [4 20]", a.unseenSamples)
+	}
+	if a.EWMAUnseenAvg[0] != 4 {
+		t.Fatalf("EWMAUnseenAvg[0] = %v, want 4", a.EWMAUnseenAvg[0])
+	}
+	if a.EWMAUnseenAvg[1] != 7 {
+		t.Fatalf("EWMAUnseenAvg[1] = %v, want 7", a.EWMAUnseenAvg[1])
+	}
+}
+
+func testNewSelfMendingCMS(
+	t *testing.T,
+	row int,
+	col int,
+	numSubSketches int,
+	seeds []uint32,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) SelfMendingCountMinSketch {
+	t.Helper()
+
+	s, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+		row,
+		col,
+		numSubSketches,
+		seeds,
+		splitSeed,
+		globalMinCMSCol,
+	)
+	if err != nil {
+		t.Fatalf("NewSelfMeasuringCountMinSketchWithSubSketches: %v", err)
+	}
+	return s
+}
+
+func testSetCMSRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
+	t.Helper()
+
+	for r, vals := range rows {
+		if len(vals) != s.col {
+			t.Fatalf("row %d length = %d, want %d", r, len(vals), s.col)
+		}
+		for c, v := range vals {
+			testHelpersSetRegionCell(s, testHelpersCount, r, c, v)
+			testHelpersSetRegionCell(s, testHelpersSum, r, c, v*10)
+			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
+		}
+	}
+
+	testHelpersRefreshNorms(t, s)
+}

@@ -178,21 +178,6 @@ func mergeTestNewCMS(t *testing.T, row, col int, seeds []uint32, globalMinCol in
 	return s
 }
 
-func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
-	t.Helper()
-
-	for r, vals := range rows {
-		if len(vals) != s.col {
-			t.Fatalf("row %d length = %d, want %d", r, len(vals), s.col)
-		}
-		for c, v := range vals {
-			testHelpersSetRegionCell(s, testHelpersCount, r, c, v)
-			testHelpersSetRegionCell(s, testHelpersSum, r, c, v*10)
-			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
-		}
-	}
-}
-
 func TestMergeSelfMendingCountMinSketchesSameSizeValidation(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 
@@ -241,20 +226,20 @@ func TestMergeSelfMendingCountMinSketchesSameSizeMergesCMSAndUnseenState(t *test
 	b := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
 	defer func() { _ = b.FreeCountSketch() }()
 
-	testSetCMSRows(t, &a.cm[0], [][]float64{
+	mergeTestSetRows(t, &a.cm[0], [][]float64{
 		{1, 2, 3, 4},
 		{5, 6, 7, 8},
 	})
-	testSetCMSRows(t, &b.cm[0], [][]float64{
+	mergeTestSetRows(t, &b.cm[0], [][]float64{
 		{10, 20, 30, 40},
 		{50, 60, 70, 80},
 	})
 
-	testSetCMSRows(t, &a.cm[1], [][]float64{
+	mergeTestSetRows(t, &a.cm[1], [][]float64{
 		{9, 8, 7, 6},
 		{5, 4, 3, 2},
 	})
-	testSetCMSRows(t, &b.cm[1], [][]float64{
+	mergeTestSetRows(t, &b.cm[1], [][]float64{
 		{90, 80, 70, 60},
 		{50, 40, 30, 20},
 	})
@@ -329,7 +314,7 @@ func testNewSelfMendingCMS(
 	return s
 }
 
-func testSetCMSRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
+func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 	t.Helper()
 
 	for r, vals := range rows {
@@ -342,6 +327,4 @@ func testSetCMSRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
 		}
 	}
-
-	testHelpersRefreshNorms(t, s)
 }

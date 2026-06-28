@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-const (
-	expandTestCount = iota
-	expandTestSum
-	expandTestSum2
-)
-
 func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T) {
 	s, err := NewCountMinSketch(2, 4, []uint32{1, 2}, 2)
 	if err != nil {
@@ -20,7 +14,7 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 
 	expandTestSetCounterRow(t, &s, 0, []float64{3, 5, 4, 9})
 	expandTestSetCounterRow(t, &s, 1, []float64{13, 17, 23, 29})
-	expandTestRefreshNorms(t, &s)
+	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 2)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -33,7 +27,7 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 	expandTestSetCounterFamily(t, &s, 0, 5, 10)
 	expandTestSetCounterFamily(t, &s, 1, 4, 31)
 	expandTestSetCounterFamily(t, &s, 1, 5, 37)
-	expandTestRefreshNorms(t, &s)
+	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 2)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -48,7 +42,7 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 	expandTestSetCounterFamily(t, &s, 1, 0, 41)
 	expandTestSetCounterFamily(t, &s, 1, 1, 43)
 	expandTestSetCounterFamily(t, &s, 1, 4, 47)
-	expandTestRefreshNorms(t, &s)
+	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 5)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -65,7 +59,7 @@ func TestCountMinSketchExpandCopiesCellsAppendedEarlierInSameCall(t *testing.T) 
 	defer func() { _ = s.FreeCountSketch() }()
 
 	expandTestSetCounterRow(t, &s, 0, []float64{3, 5})
-	expandTestRefreshNorms(t, &s)
+	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 5)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -92,117 +86,30 @@ func expandTestSetCounterRow(t *testing.T, s *CountMinSketch, row int, vals []fl
 
 func expandTestSetCounterFamily(t *testing.T, s *CountMinSketch, row, col int, count float64) {
 	t.Helper()
-	expandTestSetRegionCell(s, expandTestCount, row, col, count)
-	expandTestSetRegionCell(s, expandTestSum, row, col, count*10)
-	expandTestSetRegionCell(s, expandTestSum2, row, col, count*100)
+	testHelpersSetRegionCell(s, testHelpersCount, row, col, count)
+	testHelpersSetRegionCell(s, testHelpersSum, row, col, count*10)
+	testHelpersSetRegionCell(s, testHelpersSum2, row, col, count*100)
 }
 
 func expandTestAssertCounterRows(t *testing.T, s *CountMinSketch, want [][]float64) {
 	t.Helper()
 
 	for r := range want {
-		if got := expandTestReadRegionRow(s, expandTestCount, r); !reflect.DeepEqual(got, want[r]) {
+		if got := testHelpersReadRegionRow(s, testHelpersCount, r); !reflect.DeepEqual(got, want[r]) {
 			t.Fatalf("count row %d = %v, want %v", r, got, want[r])
 		}
-		if got, wantSum := expandTestReadRegionRow(s, expandTestSum, r), expandTestScale(want[r], 10); !reflect.DeepEqual(got, wantSum) {
+		if got, wantSum := testHelpersReadRegionRow(s, testHelpersSum, r), testHelpersScale(want[r], 10); !reflect.DeepEqual(got, wantSum) {
 			t.Fatalf("sum row %d = %v, want %v", r, got, wantSum)
 		}
-		if got, wantSum2 := expandTestReadRegionRow(s, expandTestSum2, r), expandTestScale(want[r], 100); !reflect.DeepEqual(got, wantSum2) {
+		if got, wantSum2 := testHelpersReadRegionRow(s, testHelpersSum2, r), testHelpersScale(want[r], 100); !reflect.DeepEqual(got, wantSum2) {
 			t.Fatalf("sum2 row %d = %v, want %v", r, got, wantSum2)
 		}
 	}
 
-	expandTestAssertNorms(t, s, want)
+	testHelpersAssertNorms(t, s, want)
 
 	wantBase, wantBits := indexLevel(s.col, s.global_min_col)
 	if s.index_base_size != wantBase || s.index_base_bits != wantBits {
 		t.Fatalf("bad index state: base=%d bits=%d", s.index_base_size, s.index_base_bits)
-	}
-}
-
-func expandTestSetRegionCell(s *CountMinSketch, region, row, col int, value float64) {
-	idx := expandTestRegionOffset(s, region) + row*s.col + col
-	s.pages[idx>>pageShift][idx&pageMask] = value
-}
-
-func expandTestReadRegionRow(s *CountMinSketch, region, row int) []float64 {
-	got := make([]float64, s.col)
-	base := expandTestRegionOffset(s, region) + row*s.col
-
-	for col := 0; col < s.col; col++ {
-		idx := base + col
-		got[col] = s.pages[idx>>pageShift][idx&pageMask]
-	}
-
-	return got
-}
-
-func expandTestRegionOffset(s *CountMinSketch, region int) int {
-	switch region {
-	case expandTestCount:
-		return 0
-	case expandTestSum:
-		return s.n
-	case expandTestSum2:
-		return 2 * s.n
-	default:
-		panic("unknown expand test region")
-	}
-}
-
-func expandTestScale(vals []float64, factor float64) []float64 {
-	scaled := make([]float64, len(vals))
-	for i, v := range vals {
-		scaled[i] = v * factor
-	}
-	return scaled
-}
-
-func expandTestRefreshNorms(t *testing.T, s *CountMinSketch) {
-	t.Helper()
-
-	l1Off := 3 * s.n
-	l2Off := l1Off + s.row
-
-	for row := 0; row < s.row; row++ {
-		var l1 float64
-		var l2 float64
-
-		for col := 0; col < s.col; col++ {
-			idx := row*s.col + col
-			v := s.pages[idx>>pageShift][idx&pageMask]
-			l1 += v
-			l2 += v * v
-		}
-
-		s.pages[(l1Off+row)>>pageShift][(l1Off+row)&pageMask] = l1
-		s.pages[(l2Off+row)>>pageShift][(l2Off+row)&pageMask] = l2
-	}
-}
-
-func expandTestAssertNorms(t *testing.T, s *CountMinSketch, wantRows [][]float64) {
-	t.Helper()
-
-	l1Off := 3 * s.n
-	l2Off := l1Off + s.row
-
-	for row, want := range wantRows {
-		var wantL1 float64
-		var wantL2 float64
-
-		for _, v := range want {
-			wantL1 += v
-			wantL2 += v * v
-		}
-
-		gotL1 := s.pages[(l1Off+row)>>pageShift][(l1Off+row)&pageMask]
-		gotL2 := s.pages[(l2Off+row)>>pageShift][(l2Off+row)&pageMask]
-
-		if gotL1 != wantL1 {
-			t.Fatalf("l1 row %d = %v, want %v", row, gotL1, wantL1)
-		}
-		if gotL2 != wantL2 {
-			t.Fatalf("l2 row %d = %v, want %v", row, gotL2, wantL2)
-		}
 	}
 }

@@ -102,3 +102,93 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 		t.Errorf("MergeRange(unknown) ok = true, want false")
 	}
 }
+
+func TestMergeCountMinSketchesSameSizeValidation(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := mergeTestNewCMS(t, 2, 4, seeds, 2)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := mergeTestNewCMS(t, 2, 4, seeds, 2)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	if err := mergeCountMinSketchesSameSize(nil, b); err == nil {
+		t.Fatalf("mergeCountMinSketchesSameSize(nil, b) error = nil, want error")
+	}
+
+	diffRow := mergeTestNewCMS(t, 3, 4, seeds, 2)
+	defer func() { _ = diffRow.FreeCountSketch() }()
+	if err := mergeCountMinSketchesSameSize(&a, diffRow); err == nil {
+		t.Fatalf("merge with different row count error = nil, want error")
+	}
+
+	diffCol := mergeTestNewCMS(t, 2, 6, seeds, 2)
+	defer func() { _ = diffCol.FreeCountSketch() }()
+	if err := mergeCountMinSketchesSameSize(&a, diffCol); err == nil {
+		t.Fatalf("merge with different col error = nil, want error")
+	}
+
+	diffSeed := mergeTestNewCMS(t, 2, 4, []uint32{111, 222}, 2)
+	defer func() { _ = diffSeed.FreeCountSketch() }()
+	if err := mergeCountMinSketchesSameSize(&a, diffSeed); err == nil {
+		t.Fatalf("merge with different seed error = nil, want error")
+	}
+}
+
+func TestMergeCountMinSketchesSameSizeAddsRegionsAndRecomputesNorms(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := mergeTestNewCMS(t, 2, 4, seeds, 2)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := mergeTestNewCMS(t, 2, 4, seeds, 2)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	mergeTestSetRows(t, &a, [][]float64{
+		{1, 2, 3, 4},
+		{5, 6, 7, 8},
+	})
+	mergeTestSetRows(t, &b, [][]float64{
+		{10, 20, 30, 40},
+		{50, 60, 70, 80},
+	})
+
+	if err := mergeCountMinSketchesSameSize(&a, b); err != nil {
+		t.Fatalf("mergeCountMinSketchesSameSize: %v", err)
+	}
+
+	want := [][]float64{
+		{11, 22, 33, 44},
+		{55, 66, 77, 88},
+	}
+
+	testHelpersAssertRows(t, &a, testHelpersCount, want)
+	testHelpersAssertRows(t, &a, testHelpersSum, testHelpersScale2D(want, 10))
+	testHelpersAssertRows(t, &a, testHelpersSum2, testHelpersScale2D(want, 100))
+	testHelpersAssertNorms(t, &a, want)
+}
+
+func mergeTestNewCMS(t *testing.T, row, col int, seeds []uint32, globalMinCol int) CountMinSketch {
+	t.Helper()
+
+	s, err := NewCountMinSketch(row, col, seeds, globalMinCol)
+	if err != nil {
+		t.Fatalf("NewCountMinSketch: %v", err)
+	}
+	return s
+}
+
+func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
+	t.Helper()
+
+	for r, vals := range rows {
+		if len(vals) != s.col {
+			t.Fatalf("row %d length = %d, want %d", r, len(vals), s.col)
+		}
+		for c, v := range vals {
+			testHelpersSetRegionCell(s, testHelpersCount, r, c, v)
+			testHelpersSetRegionCell(s, testHelpersSum, r, c, v*10)
+			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
+		}
+	}
+}

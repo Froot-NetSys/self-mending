@@ -382,6 +382,29 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	return nil
 }
 
+func (s CountMinSketch) Clone() (CountMinSketch, error) {
+	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
+		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
+	}
+
+	seed1 := []uint32{uint32(s.seed), uint32(s.seed >> 32)}
+	clone, err := NewCountMinSketch(s.row, s.col, seed1, s.global_min_col)
+	if err != nil {
+		return CountMinSketch{}, err
+	}
+
+	total := 3*s.n + 2*s.row
+	for i := 0; i < total; i++ {
+		clone.pages[i>>pageShift][i&pageMask] =
+			s.pages[i>>pageShift][i&pageMask]
+	}
+
+	clone.min_time = s.min_time
+	clone.max_time = s.max_time
+
+	return clone, nil
+}
+
 func (s CountMinSketch) EstimateStringCount(key string) float64 {
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]

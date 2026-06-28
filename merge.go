@@ -9,6 +9,39 @@ import "errors"
 // aggregation for count/sum answers, which do not need a merged sketch).
 var ErrMergeNotImplemented = errors.New("self_mending: SelfMendingCountMinSketch merge not implemented")
 
+// mergeCountMinSketchesSameSize adds b into a in place.
+//
+// Preconditions:
+//   - a and b have already been cloned if immutability is required.
+//   - a and b have the same shape and routing configuration.
+//   - a and b have the same col.
+func mergeCountMinSketchesSameSize(a *CountMinSketch, b CountMinSketch) error {
+	if a == nil {
+		return errors.New("self_mending: CountMinSketch merge got nil destination")
+	}
+	if err := validateMergeableCountMinSketches(*a, b); err != nil {
+		return err
+	}
+	if a.col != b.col {
+		return errors.New("self_mending: CountMinSketch merge requires matching col")
+	}
+
+	for i := 0; i < 3*a.n; i++ {
+		a.pages[i>>pageShift][i&pageMask] += b.pages[i>>pageShift][i&pageMask]
+	}
+
+	recomputeCountMinSketchNorms(a)
+
+	if b.min_time < a.min_time {
+		a.min_time = b.min_time
+	}
+	if b.max_time > a.max_time {
+		a.max_time = b.max_time
+	}
+
+	return nil
+}
+
 // Merge combines a set of self-mending sketches into a single sketch
 // representing their union. The canonical use is merging the per-window
 // sketches of one series whose windows fall into a query range, so a query
@@ -58,4 +91,40 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 	// sketches (reconciling differing widths) and recombine the unseen-error
 	// accumulators, then return the merged sketch.
 	return SelfMendingCountMinSketch{}, ErrMergeNotImplemented
+}
+
+func validateMergeableCountMinSketches(a, b CountMinSketch) error {
+	if a.row != b.row {
+		return errors.New("self_mending: CountMinSketch merge requires matching row count")
+	}
+	if a.seed != b.seed {
+		return errors.New("self_mending: CountMinSketch merge requires matching hash seed")
+	}
+	if a.global_min_col != b.global_min_col {
+		return errors.New("self_mending: CountMinSketch merge requires matching global_min_col")
+	}
+	if a.routing_depth != b.routing_depth {
+		return errors.New("self_mending: CountMinSketch merge requires matching routing_depth")
+	}
+	return nil
+}
+
+func recomputeCountMinSketchNorms(s *CountMinSketch) {
+	l1Off := 3 * s.n
+	l2Off := l1Off + s.row
+
+	for r := 0; r < s.row; r++ {
+		rowBase := r * s.col
+
+		var l1 float64
+		var l2 float64
+		for c := 0; c < s.col; c++ {
+			v := s.pages[(rowBase+c)>>pageShift][(rowBase+c)&pageMask]
+			l1 += v
+			l2 += v * v
+		}
+
+		s.pages[(l1Off+r)>>pageShift][(l1Off+r)&pageMask] = l1
+		s.pages[(l2Off+r)>>pageShift][(l2Off+r)&pageMask] = l2
+	}
 }

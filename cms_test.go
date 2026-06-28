@@ -116,3 +116,45 @@ func TestCountMinSketchPoolReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestCountMinSketchCloneCopiesCellsAndDoesNotSharePages(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	original, err := NewCountMinSketch(2, 4, seeds, 2)
+	if err != nil {
+		t.Fatalf("NewCountMinSketch original: %v", err)
+	}
+	defer func() { _ = original.FreeCountSketch() }()
+
+	original.CMProcessing("apple", 3)
+	original.CMProcessing("apple", 4)
+	original.CMProcessing("banana", 5)
+
+	clone, err := original.Clone()
+	if err != nil {
+		t.Fatalf("Clone: %v", err)
+	}
+	defer func() { _ = clone.FreeCountSketch() }()
+
+	if clone.Row() != original.Row() {
+		t.Fatalf("clone row = %d, want %d", clone.Row(), original.Row())
+	}
+	if clone.Col() != original.Col() {
+		t.Fatalf("clone col = %d, want %d", clone.Col(), original.Col())
+	}
+
+	for i := 0; i < 3*original.n+2*original.row; i++ {
+		got := clone.pages[i>>pageShift][i&pageMask]
+		want := original.pages[i>>pageShift][i&pageMask]
+		if got != want {
+			t.Fatalf("clone cell %d = %v, want %v", i, got, want)
+		}
+	}
+
+	// Mutate the clone and verify the original does not change.
+	clone.pages[0][0] += 100
+
+	if clone.pages[0][0] == original.pages[0][0] {
+		t.Fatalf("clone shares page storage with original")
+	}
+}

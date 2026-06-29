@@ -1,6 +1,9 @@
 package self_mending
 
-import "errors"
+import (
+	"errors"
+	"sort"
+)
 
 // ErrMergeNotImplemented is returned by Merge while the cell-combine step is
 // still a stub. The forthcoming merge PR replaces the stub body with the real
@@ -77,56 +80,74 @@ func mergeSelfMendingCountMinSketchesSameSize(
 
 	return nil
 }
-
-// Merge combines a set of self-mending sketches into a single sketch
-// representing their union. The canonical use is merging the per-window
-// sketches of one series whose windows fall into a query range, so a query
-// wider than a single tumbling window can be answered from one sketch — but
-// Merge is deliberately decoupled from the tumbling-window machinery: it
-// operates purely on a set of CountMinSketches and can be reused anywhere
-// sketches must be combined.
-//
-// Semantics the real implementation must provide (documented now so the
-// call sites and tests can be wired ahead of the combine landing):
-//
-//   - The count, sum and sum2 regions add cell-wise; the l1/l2 row vectors add;
-//     the per-sub-sketch unseen-error accumulators (unseenSum, unseenSamples,
-//     EWMAUnseenAvg) recombine so the merged sketch reports a sample-weighted
-//     unseen error across the inputs.
-//   - All inputs must share the row count, sub-sketch count, seeds and split
-//     seed. Widths (col) may differ — the adaptive width controller resizes per
-//     window — which is the case the combine must reconcile (rehash the
-//     narrower sketches up to the widest common width, or fold wider ones
-//     down). That width reconciliation is exactly why the combine is non-trivial
-//     and still stubbed.
-//
-// Until then Merge validates its inputs and handles the trivial cases:
-//   - zero sketches      -> error
-//   - one sketch         -> returned as-is (a single-window range needs no merge)
-//   - incompatible shapes -> error
-//   - two or more         -> ErrMergeNotImplemented
 func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
 	if len(sketches) == 0 {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
 	}
 
-	first := sketches[0]
-	for _, s := range sketches[1:] {
-		if s.Row() != first.Row() || s.NumSubSketches() != first.NumSubSketches() {
-			return SelfMendingCountMinSketch{}, errors.New(
-				"self_mending: Merge requires every sketch to share row count and sub-sketch count")
+	clones := make([]SelfMendingCountMinSketch, len(sketches))
+	for i := range sketches {
+		clone, err := sketches[i].Clone()
+		if err != nil {
+			freeSelfMendingSketchList(clones[:i])
+			return SelfMendingCountMinSketch{}, err
+		}
+		clones[i] = clone
+	}
+
+	sort.Slice(clones, func(i, j int) bool {
+		return clones[i].SubSketchCol() > clones[j].SubSketchCol()
+	})
+
+	targetSubCol := clones[0].SubSketchCol()
+	for i := range clones {
+		curSubCol := clones[i].SubSketchCol()
+		if curSubCol < targetSubCol {
+			if err := clones[i].Expand(targetSubCol - curSubCol); err != nil {
+				freeSelfMendingSketchList(clones)
+				return SelfMendingCountMinSketch{}, err
+			}
 		}
 	}
 
-	if len(sketches) == 1 {
-		// A range covered by a single window merges trivially: nothing to combine.
-		return first, nil
+	merged, err := newEmptySelfMendingCountMinSketchLike(clones[0])
+	if err != nil {
+		freeSelfMendingSketchList(clones)
+		return SelfMendingCountMinSketch{}, err
 	}
 
-	// TODO(merge PR): combine the count/sum/sum2/l1/l2 cell regions across all
-	// sketches (reconciling differing widths) and recombine the unseen-error
-	// accumulators, then return the merged sketch.
-	return SelfMendingCountMinSketch{}, ErrMergeNotImplemented
+	for i := range clones {
+		if err := mergeSelfMendingCountMinSketchesSameSize(&merged, clones[i]); err != nil {
+			_ = merged.FreeCountSketch()
+			freeSelfMendingSketchList(clones)
+			return SelfMendingCountMinSketch{}, err
+		}
+	}
+
+	freeSelfMendingSketchList(clones)
+	return merged, nil
+}
+
+func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
+	seed1 := []uint32{uint32(src.cm[0].seed), uint32(src.cm[0].seed >> 32)}
+	numSubSketches := src.NumSubSketches()
+	totalCol := src.SubSketchCol() * numSubSketches
+	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches
+
+	return NewSelfMeasuringCountMinSketchWithSubSketches(
+		src.Row(),
+		totalCol,
+		numSubSketches,
+		seed1,
+		src.splitSeed,
+		globalMinCMSCol,
+	)
+}
+
+func freeSelfMendingSketchList(sketches []SelfMendingCountMinSketch) {
+	for i := range sketches {
+		_ = sketches[i].FreeCountSketch()
+	}
 }
 
 func validateMergeableCountMinSketches(a, b CountMinSketch) error {

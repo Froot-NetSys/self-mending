@@ -277,6 +277,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
 	totalCol := s.subCol * len(s.cm)
 
+	// TODO - This invocation induces an unnecessary allocation (of the underlying sub-sketches)!!!
 	clone, err := NewSelfMeasuringCountMinSketchWithSubSketches(
 		s.row,
 		totalCol,
@@ -305,4 +306,22 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	}
 
 	return clone, nil
+}
+
+func (s *SelfMendingCountMinSketch) Expand(additionalSizeToSubSketch int) error {
+	if additionalSizeToSubSketch < 0 {
+		return errors.New("self_mending: Expand additionalSizeToSubSketch should be non-negative")
+	}
+	if additionalSizeToSubSketch == 0 {
+		return nil
+	}
+
+	for i := range s.cm {
+		if err := s.cm[i].Expand(additionalSizeToSubSketch); err != nil {
+			return err
+		}
+	}
+
+	s.subCol += additionalSizeToSubSketch
+	return nil
 }

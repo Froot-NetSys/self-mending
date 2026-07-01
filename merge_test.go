@@ -95,6 +95,9 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 	if !mr.HasSketch {
 		t.Errorf("HasSketch = false, want true for a multi-window merge")
 	}
+	if mr.MergeErr != nil {
+		t.Errorf("MergeErr = %v, want nil on a successful merge", mr.MergeErr)
+	}
 
 	// A single-window span merges trivially: stats from that window and a usable
 	// merged sketch.
@@ -526,5 +529,44 @@ func TestMergeAtFullRowWidth(t *testing.T) {
 	}
 	if got := merged.EstimateStringCount("cherry"); got < 1 {
 		t.Fatalf("merged count(cherry) = %v, want >= 1", got)
+	}
+}
+
+// TestMergeReconcilesTimeBounds is a regression test for a bug where the merged
+// sketch's min_time stayed at the zero value: the empty accumulator started at
+// min_time == 0, which always won the min against any positive timestamp, so the
+// merged range's start was pinned to the epoch. The merged bounds must span the
+// union of the inputs' bounds.
+func TestMergeReconcilesTimeBounds(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	// Positive, overlapping-but-distinct bounds per sub-sketch so a zero-valued
+	// accumulator would visibly corrupt the min.
+	for i := range a.cm {
+		a.cm[i].min_time = 100
+		a.cm[i].max_time = 200
+		b.cm[i].min_time = 50
+		b.cm[i].max_time = 300
+	}
+
+	merged, err := Merge([]SelfMendingCountMinSketch{a, b})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	defer func() { _ = merged.FreeCountSketch() }()
+
+	for i := range merged.cm {
+		if got := merged.cm[i].min_time; got != 50 {
+			t.Fatalf("merged cm[%d] min_time = %d, want 50", i, got)
+		}
+		if got := merged.cm[i].max_time; got != 300 {
+			t.Fatalf("merged cm[%d] max_time = %d, want 300", i, got)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package self_mending
 
 import (
 	"errors"
+	"math"
 	"sort"
 )
 
@@ -107,6 +108,16 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 	if err != nil {
 		freeSelfMendingSketchList(clones)
 		return SelfMendingCountMinSketch{}, err
+	}
+
+	// The accumulator starts empty; seed its per-sub-sketch time bounds with
+	// sentinels so the min/max reconciliation in the combine below takes the
+	// first input's real bounds. Left at the zero value, min_time == 0 would
+	// wrongly win the min against any positive timestamp, pinning the merged
+	// range's start to the epoch.
+	for i := range merged.cm {
+		merged.cm[i].min_time = math.MaxInt64
+		merged.cm[i].max_time = math.MinInt64
 	}
 
 	for i := range clones {

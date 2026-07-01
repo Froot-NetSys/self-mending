@@ -134,7 +134,11 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	s.cm[idx].positionFromBase(h, pos)
 	s.cm[idx].cmProcessingAtPositions(pos, value)
 
-	unseenError := s.cm[next].estimateCount(pos)
+	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
+	// value mass at these positions: the self-measured unseen error, in value-mass
+	// units (+value per insertion) to match the eps*||a||_1 error envelope. For a
+	// pure count workload every value is 1, so this reduces to the collision count.
+	unseenError := s.cm[next].estimateSum(pos)
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 

@@ -415,6 +415,29 @@ func (s CountMinSketch) estimateCount(pos []int) float64 {
 	return res
 }
 
+// estimateSum is the value-mass analog of estimateCount at precomputed
+// positions: it reads the sum region (offset sumOff) instead of the count
+// region, returning the cell with the smallest magnitude across rows (the
+// classic Count-Min min estimator over inserted value mass). It mirrors
+// EstimateStringSum but reuses positions already derived from the base hash.
+func (s CountMinSketch) estimateSum(pos []int) float64 {
+	pages := s.pages
+	col := s.col
+	sumOff := s.n
+	var res float64 = math.MaxFloat64
+	bestIdx := sumOff // index of the sum cell with the smallest magnitude
+	rowBase := 0
+	for r := 0; r < s.row; r++ {
+		idx := sumOff + rowBase + pos[r]
+		if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
+			res = a
+			bestIdx = idx
+		}
+		rowBase += col
+	}
+	return pages[bestIdx>>pageShift][bestIdx&pageMask]
+}
+
 func (s CountMinSketch) EstimateStringSum(key string) float64 {
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]

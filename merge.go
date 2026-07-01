@@ -5,13 +5,6 @@ import (
 	"sort"
 )
 
-// ErrMergeNotImplemented is returned by Merge while the cell-combine step is
-// still a stub. The forthcoming merge PR replaces the stub body with the real
-// implementation; callers should treat this error as "no merged sketch
-// available yet" and degrade gracefully (e.g. fall back to per-window
-// aggregation for count/sum answers, which do not need a merged sketch).
-var ErrMergeNotImplemented = errors.New("self_mending: SelfMendingCountMinSketch merge not implemented")
-
 // mergeCountMinSketchesSameSize adds b into a in place.
 //
 // Preconditions:
@@ -129,7 +122,7 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 }
 
 func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
-	seed1 := []uint32{uint32(src.cm[0].seed), uint32(src.cm[0].seed >> 32)}
+	seed1 := seedSliceFromFolded(src.cm[0].seed, src.Row())
 	numSubSketches := src.NumSubSketches()
 	totalCol := src.SubSketchCol() * numSubSketches
 	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches

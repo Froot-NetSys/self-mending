@@ -1,13 +1,12 @@
 package self_mending
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
 )
 
-func TestMergeStub(t *testing.T) {
+func TestMergeTrivialAndIncompatibleCases(t *testing.T) {
 	seeds := testSeeds(CM_ROW_NO)
 	mk := func(row int) SelfMendingCountMinSketch {
 		s, err := NewSelfMeasuringCountMinSketch(row, CM_MIN_COL_NO*2, seeds, 12345, CM_MIN_COL_NO)
@@ -22,8 +21,9 @@ func TestMergeStub(t *testing.T) {
 		t.Fatalf("Merge(nil) = nil error, want error")
 	}
 
-	// One sketch merges trivially: returned as-is, no ErrMergeNotImplemented.
+	// One sketch merges trivially into a fresh sketch of the same shape.
 	one := mk(CM_ROW_NO)
+	defer func() { _ = one.FreeCountSketch() }()
 	got, err := Merge([]SelfMendingCountMinSketch{one})
 	if err != nil {
 		t.Fatalf("Merge(single) error = %v, want nil", err)
@@ -32,15 +32,27 @@ func TestMergeStub(t *testing.T) {
 		t.Fatalf("Merge(single) shape = (row %d, subs %d), want (row %d, subs %d)",
 			got.Row(), got.NumSubSketches(), one.Row(), one.NumSubSketches())
 	}
+	_ = got.FreeCountSketch()
 
-	// Two compatible sketches: still a stub.
-	if _, err := Merge([]SelfMendingCountMinSketch{mk(CM_ROW_NO), mk(CM_ROW_NO)}); !errors.Is(err, ErrMergeNotImplemented) {
-		t.Fatalf("Merge(two compatible) error = %v, want ErrMergeNotImplemented", err)
+	// Two compatible sketches merge into a single sketch of the shared shape.
+	twoA, twoB := mk(CM_ROW_NO), mk(CM_ROW_NO)
+	defer func() { _ = twoA.FreeCountSketch() }()
+	defer func() { _ = twoB.FreeCountSketch() }()
+	merged, err := Merge([]SelfMendingCountMinSketch{twoA, twoB})
+	if err != nil {
+		t.Fatalf("Merge(two compatible) error = %v, want nil", err)
 	}
+	if merged.Row() != twoA.Row() || merged.NumSubSketches() != twoA.NumSubSketches() {
+		t.Fatalf("Merge(two) shape = (row %d, subs %d), want (row %d, subs %d)",
+			merged.Row(), merged.NumSubSketches(), twoA.Row(), twoA.NumSubSketches())
+	}
+	_ = merged.FreeCountSketch()
 
-	// Incompatible row counts: rejected before the stub.
-	if _, err := Merge([]SelfMendingCountMinSketch{mk(CM_ROW_NO), mk(CM_ROW_NO - 1)}); err == nil || errors.Is(err, ErrMergeNotImplemented) {
-		t.Fatalf("Merge(incompatible) error = %v, want a shape-mismatch error", err)
+	// Incompatible row counts are rejected.
+	lo := mk(CM_ROW_NO - 1)
+	defer func() { _ = lo.FreeCountSketch() }()
+	if _, err := Merge([]SelfMendingCountMinSketch{one, lo}); err == nil {
+		t.Fatalf("Merge(incompatible) error = nil, want a shape-mismatch error")
 	}
 }
 
@@ -68,8 +80,8 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 		}
 	}
 
-	// Whole span [0,29] -> all three windows merge; multi-window so the sketch
-	// combine is still stubbed (HasSketch false) but the stats are exact.
+	// Whole span [0,29] -> all three windows merge into one sketch; the stats are
+	// exact and the merged sketch is available.
 	mr, ok := ps.MergeRange(lset, 0, 29)
 	if !ok {
 		t.Fatalf("MergeRange(0,29) not ok")
@@ -80,8 +92,8 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 	if mr.Stats.Samples != 5 {
 		t.Errorf("Samples = %d, want 5", mr.Stats.Samples)
 	}
-	if mr.HasSketch {
-		t.Errorf("HasSketch = true, want false while multi-window merge is stubbed")
+	if !mr.HasSketch {
+		t.Errorf("HasSketch = false, want true for a multi-window merge")
 	}
 
 	// A single-window span merges trivially: stats from that window and a usable
@@ -460,5 +472,59 @@ func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 			testHelpersSetRegionCell(s, testHelpersSum, r, c, v*10)
 			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
 		}
+	}
+}
+
+// TestMergeAtFullRowWidth is a regression test for a Clone/Merge seed bug: the
+// folded 64-bit seed was expanded back into a 2-element seed slice, which fails
+// the constructor's len(seed1) >= row check for any sketch wider than 2 rows.
+// The production configuration uses row = CM_ROW_NO (> 2), so every Merge failed
+// there while the row=2 unit tests stayed green. Exercise a realistic width so a
+// regression is caught by the merge tests themselves rather than only by the
+// higher-level MergeRange/stub tests.
+func TestMergeAtFullRowWidth(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	a := testNewSelfMendingCMS(t, CM_ROW_NO, 8, 2, seeds, 12345, 4)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := testNewSelfMendingCMS(t, CM_ROW_NO, 8, 2, seeds, 12345, 4)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	// Clone alone must succeed at row > 2 (the constructor path the bug tripped).
+	clone, err := a.Clone()
+	if err != nil {
+		t.Fatalf("Clone at row=%d: %v", CM_ROW_NO, err)
+	}
+	_ = clone.FreeCountSketch()
+
+	a.SelfMendingCMProcessing("apple", 3)
+	a.SelfMendingCMProcessing("banana", 5)
+	b.SelfMendingCMProcessing("apple", 4)
+	b.SelfMendingCMProcessing("cherry", 7)
+
+	merged, err := Merge([]SelfMendingCountMinSketch{a, b})
+	if err != nil {
+		t.Fatalf("Merge at row=%d: %v", CM_ROW_NO, err)
+	}
+	defer func() { _ = merged.FreeCountSketch() }()
+
+	if merged.Row() != CM_ROW_NO {
+		t.Fatalf("merged row = %d, want %d", merged.Row(), CM_ROW_NO)
+	}
+	if merged.NumSubSketches() != 2 {
+		t.Fatalf("merged sub-sketch count = %d, want 2", merged.NumSubSketches())
+	}
+
+	// Count estimates are upper bounds; the merged sketch must be at least the
+	// summed true counts across both inputs.
+	if got := merged.EstimateStringCount("apple"); got < 2 {
+		t.Fatalf("merged count(apple) = %v, want >= 2 (inserted in both inputs)", got)
+	}
+	if got := merged.EstimateStringCount("banana"); got < 1 {
+		t.Fatalf("merged count(banana) = %v, want >= 1", got)
+	}
+	if got := merged.EstimateStringCount("cherry"); got < 1 {
+		t.Fatalf("merged count(cherry) = %v, want >= 1", got)
 	}
 }

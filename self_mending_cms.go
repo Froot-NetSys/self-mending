@@ -273,7 +273,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
 	}
 
-	seed1 := []uint32{uint32(s.cm[0].seed), uint32(s.cm[0].seed >> 32)}
+	seed1 := seedSliceFromFolded(s.cm[0].seed, s.row)
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
 	totalCol := s.subCol * len(s.cm)
 

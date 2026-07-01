@@ -382,12 +382,30 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	return nil
 }
 
+// seedSliceFromFolded reconstructs a seed slice from the folded 64-bit seed used
+// internally by a CountMinSketch. NewCountMinSketch folds only seed1[0] and
+// seed1[1] into the 64-bit seed, but it also requires len(seed1) >= row. Callers
+// that rebuild a sketch from an existing one (Clone, Merge) only have the folded
+// seed, so pad the slice out to row entries; the padding is never read.
+func seedSliceFromFolded(seed uint64, row int) []uint32 {
+	if row < 2 {
+		row = 2
+	}
+	seed1 := make([]uint32, row)
+	seed1[0] = uint32(seed)
+	seed1[1] = uint32(seed >> 32)
+	return seed1
+}
+
 func (s CountMinSketch) Clone() (CountMinSketch, error) {
 	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
 		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
 	}
 
-	seed1 := []uint32{uint32(s.seed), uint32(s.seed >> 32)}
+	// The whole seed is folded into the 64-bit s.seed, so only the first two
+	// uint32s carry information; the rest exist solely to satisfy the
+	// constructor's len(seed1) >= row check for sketches with row > 2.
+	seed1 := seedSliceFromFolded(s.seed, s.row)
 	clone, err := NewCountMinSketch(s.row, s.col, seed1, s.global_min_col)
 	if err != nil {
 		return CountMinSketch{}, err

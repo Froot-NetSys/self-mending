@@ -87,9 +87,9 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 	}
 
 	merged := MergedRange{Stats: stats, Windows: len(wins)}
-	// Wire the (currently stubbed) sketch combine: a single-window range returns
-	// the lone sketch; a multi-window range yields ErrMergeNotImplemented until
-	// the merge PR lands, in which case we simply leave HasSketch false.
+	// Combine the per-window sketches into one. On the (unexpected) error path we
+	// degrade gracefully, leaving HasSketch false so callers fall back to the
+	// exact per-window stats above.
 	if sk, err := Merge(sketches); err == nil {
 		merged.Sketch = sk
 		merged.HasSketch = true

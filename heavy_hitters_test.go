@@ -132,6 +132,63 @@ func TestSelfMendingTopKRangeMatchesExact(t *testing.T) {
 	}
 }
 
+func TestTopKWithRangeReusesMerge(t *testing.T) {
+	cfg := TumblingConfig{
+		WindowSize:      100,
+		Origin:          0,
+		Row:             4,
+		Seed1:           testSeeds(4),
+		SplitSeed:       0x1234,
+		InitCol:         512,
+		GlobalMinCMSCol: 16,
+		Retain:          10,
+		HeavyHitters:    16,
+	}
+	ps, err := NewSelfMendingSketches(cfg)
+	if err != nil {
+		t.Fatalf("NewSelfMendingSketches: %v", err)
+	}
+	defer ps.Free()
+	lset := labels.FromStrings("__name__", "reqs")
+
+	rng := rand.New(rand.NewSource(11))
+	z := rand.NewZipf(rng, 1.3, 1.0, 63)
+	var vals []float64
+	for w := int64(0); w < 5; w++ {
+		base := w * cfg.WindowSize
+		for i := 0; i < 5000; i++ {
+			v := float64(z.Uint64())
+			vals = append(vals, v)
+			if err := ps.SketchInsertOrCreate(lset, base+int64(i%int(cfg.WindowSize)), v); err != nil {
+				t.Fatalf("insert: %v", err)
+			}
+		}
+	}
+
+	// TopKWithRange must return the same ranking as TopK, plus a valid merged
+	// range whose stats describe the whole span.
+	top, ok := ps.TopK(lset, 5, 0, 499)
+	if !ok {
+		t.Fatalf("TopK not ok")
+	}
+	topR, mr, okR := ps.TopKWithRange(lset, 5, 0, 499)
+	if !okR {
+		t.Fatalf("TopKWithRange not ok")
+	}
+	if !equalStrings(keysOf(top), keysOf(topR)) {
+		t.Fatalf("TopKWithRange ranking %v != TopK %v", keysOf(topR), keysOf(top))
+	}
+	if !mr.HasSketch {
+		t.Fatalf("merged range has no sketch")
+	}
+	if mr.Windows != 5 {
+		t.Fatalf("merged Windows = %d, want 5", mr.Windows)
+	}
+	if mr.Stats.Samples != uint64(len(vals)) {
+		t.Fatalf("merged Samples = %d, want %d", mr.Stats.Samples, len(vals))
+	}
+}
+
 func TestTopKDisabledByDefault(t *testing.T) {
 	cfg := baseConfig() // HeavyHitters == 0
 	m := newManager(t, cfg)

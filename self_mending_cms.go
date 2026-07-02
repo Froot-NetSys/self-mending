@@ -103,6 +103,31 @@ func (s SelfMendingCountMinSketch) NumSubSketches() int {
 	return len(s.cm)
 }
 
+// MinTime and MaxTime report the [MinTime, MaxTime) span this sketch covers,
+// stamped via SetTimeRange (all sub-sketches share the same span). A sketch
+// whose span was never stamped reports 0/0.
+func (s SelfMendingCountMinSketch) MinTime() int64 {
+	if len(s.cm) == 0 {
+		return 0
+	}
+	return s.cm[0].MinTime()
+}
+
+func (s SelfMendingCountMinSketch) MaxTime() int64 {
+	if len(s.cm) == 0 {
+		return 0
+	}
+	return s.cm[0].MaxTime()
+}
+
+// SetTimeRange stamps the covering [minTime, maxTime) span onto every
+// sub-sketch, so Merge can reconcile the span across a set of sketches.
+func (s *SelfMendingCountMinSketch) SetTimeRange(minTime, maxTime int64) {
+	for i := range s.cm {
+		s.cm[i].SetTimeRange(minTime, maxTime)
+	}
+}
+
 // splitFromHash routes a key to a sub-sketch from the same base hash used for
 // the row columns. It remixes the hash (folding in splitSeed) so the routing is
 // decorrelated from the column derivation (which uses the low/high 32 bits of
@@ -264,4 +289,68 @@ func (s SelfMendingCountMinSketch) FreeCountSketch() error {
 		}
 	}
 	return firstErr
+}
+
+func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
+	if s.row <= 0 || s.subCol <= 0 || len(s.cm) == 0 {
+		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone uninitialized SelfMendingCountMinSketch")
+	}
+
+	if len(s.unseenSum) != len(s.cm) ||
+		len(s.unseenSamples) != len(s.cm) ||
+		len(s.EWMAUnseenAvg) != len(s.cm) {
+		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
+	}
+
+	seed1 := seedSliceFromFolded(s.cm[0].seed, s.row)
+	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
+	totalCol := s.subCol * len(s.cm)
+
+	// TODO - This invocation induces an unnecessary allocation (of the underlying sub-sketches)!!!
+	clone, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+		s.row,
+		totalCol,
+		len(s.cm),
+		seed1,
+		s.splitSeed,
+		globalMinCMSCol,
+	)
+	if err != nil {
+		return SelfMendingCountMinSketch{}, err
+	}
+
+	for i := range s.cm {
+		cmClone, err := s.cm[i].Clone()
+		if err != nil {
+			_ = clone.FreeCountSketch()
+			return SelfMendingCountMinSketch{}, err
+		}
+
+		_ = clone.cm[i].FreeCountSketch()
+		clone.cm[i] = cmClone
+
+		clone.unseenSum[i] = s.unseenSum[i]
+		clone.unseenSamples[i] = s.unseenSamples[i]
+		clone.EWMAUnseenAvg[i] = s.EWMAUnseenAvg[i]
+	}
+
+	return clone, nil
+}
+
+func (s *SelfMendingCountMinSketch) Expand(additionalSizeToSubSketch int) error {
+	if additionalSizeToSubSketch < 0 {
+		return errors.New("self_mending: Expand additionalSizeToSubSketch should be non-negative")
+	}
+	if additionalSizeToSubSketch == 0 {
+		return nil
+	}
+
+	for i := range s.cm {
+		if err := s.cm[i].Expand(additionalSizeToSubSketch); err != nil {
+			return err
+		}
+	}
+
+	s.subCol += additionalSizeToSubSketch
+	return nil
 }

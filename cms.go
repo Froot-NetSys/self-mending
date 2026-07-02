@@ -188,6 +188,19 @@ func (s CountMinSketch) Row() int { return s.row }
 // Col returns the number of colums
 func (s CountMinSketch) Col() int { return s.col }
 
+// MinTime and MaxTime report the [MinTime, MaxTime) time span this sketch
+// covers. They are meaningful only after SetTimeRange has stamped them (e.g. a
+// tumbling window records its [start, end) here); a fresh sketch reports 0/0.
+func (s CountMinSketch) MinTime() int64 { return s.min_time }
+func (s CountMinSketch) MaxTime() int64 { return s.max_time }
+
+// SetTimeRange records the [minTime, maxTime) span this sketch covers. Merge
+// reconciles these across inputs so a merged sketch reports the union span.
+func (s *CountMinSketch) SetTimeRange(minTime, maxTime int64) {
+	s.min_time = minTime
+	s.max_time = maxTime
+}
+
 // baseHash hashes key once with xxhash and folds in the sketch seed. All row
 // columns and (for self-mending) the sub-sketch split are derived from this one
 // 64-bit value, so a key is hashed exactly once per operation. No finalizer mix
@@ -380,6 +393,47 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	s.index_base_size, s.index_base_bits = indexLevel(newCol, s.global_min_col)
 
 	return nil
+}
+
+// seedSliceFromFolded reconstructs a seed slice from the folded 64-bit seed used
+// internally by a CountMinSketch. NewCountMinSketch folds only seed1[0] and
+// seed1[1] into the 64-bit seed, but it also requires len(seed1) >= row. Callers
+// that rebuild a sketch from an existing one (Clone, Merge) only have the folded
+// seed, so pad the slice out to row entries; the padding is never read.
+func seedSliceFromFolded(seed uint64, row int) []uint32 {
+	if row < 2 {
+		row = 2
+	}
+	seed1 := make([]uint32, row)
+	seed1[0] = uint32(seed)
+	seed1[1] = uint32(seed >> 32)
+	return seed1
+}
+
+func (s CountMinSketch) Clone() (CountMinSketch, error) {
+	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
+		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
+	}
+
+	// The whole seed is folded into the 64-bit s.seed, so only the first two
+	// uint32s carry information; the rest exist solely to satisfy the
+	// constructor's len(seed1) >= row check for sketches with row > 2.
+	seed1 := seedSliceFromFolded(s.seed, s.row)
+	clone, err := NewCountMinSketch(s.row, s.col, seed1, s.global_min_col)
+	if err != nil {
+		return CountMinSketch{}, err
+	}
+
+	total := 3*s.n + 2*s.row
+	for i := 0; i < total; i++ {
+		clone.pages[i>>pageShift][i&pageMask] =
+			s.pages[i>>pageShift][i&pageMask]
+	}
+
+	clone.min_time = s.min_time
+	clone.max_time = s.max_time
+
+	return clone, nil
 }
 
 func (s CountMinSketch) EstimateStringCount(key string) float64 {

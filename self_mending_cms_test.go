@@ -159,3 +159,91 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 		t.Errorf("unseen samples cms2 = %d, want 2", got)
 	}
 }
+
+func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *testing.T) {
+	seeds := testSeeds(CM_ROW_NO)
+
+	original, err := NewSelfMeasuringCountMinSketch(2, 8, seeds, 12345, 4)
+	if err != nil {
+		t.Fatalf("NewSelfMeasuringCountMinSketch original: %v", err)
+	}
+	defer func() { _ = original.FreeCountSketch() }()
+
+	original.SelfMendingCMProcessing("apple", 3)
+	original.SelfMendingCMProcessing("apple", 4)
+	original.SelfMendingCMProcessing("banana", 5)
+
+	clone, err := original.Clone()
+	if err != nil {
+		t.Fatalf("Clone: %v", err)
+	}
+	defer func() { _ = clone.FreeCountSketch() }()
+
+	if clone.Row() != original.Row() {
+		t.Fatalf("clone row = %d, want %d", clone.Row(), original.Row())
+	}
+	if clone.SubSketchCol() != original.SubSketchCol() {
+		t.Fatalf("clone subCol = %d, want %d", clone.SubSketchCol(), original.SubSketchCol())
+	}
+	if clone.NumSubSketches() != original.NumSubSketches() {
+		t.Fatalf("clone sub-sketch count = %d, want %d", clone.NumSubSketches(), original.NumSubSketches())
+	}
+	if clone.splitSeed != original.splitSeed {
+		t.Fatalf("clone splitSeed = %d, want %d", clone.splitSeed, original.splitSeed)
+	}
+
+	for i := range original.cm {
+		if clone.cm[i].Row() != original.cm[i].Row() ||
+			clone.cm[i].Col() != original.cm[i].Col() {
+			t.Fatalf(
+				"clone cm[%d] shape = (%d,%d), want (%d,%d)",
+				i,
+				clone.cm[i].Row(),
+				clone.cm[i].Col(),
+				original.cm[i].Row(),
+				original.cm[i].Col(),
+			)
+		}
+
+		total := 3*original.cm[i].n + 2*original.cm[i].row
+		for cell := 0; cell < total; cell++ {
+			got := clone.cm[i].pages[cell>>pageShift][cell&pageMask]
+			want := original.cm[i].pages[cell>>pageShift][cell&pageMask]
+			if got != want {
+				t.Fatalf("clone cm[%d] cell %d = %v, want %v", i, cell, got, want)
+			}
+		}
+	}
+
+	for i := range original.cm {
+		if clone.unseenSum[i] != original.unseenSum[i] {
+			t.Fatalf("clone unseenSum[%d] = %v, want %v", i, clone.unseenSum[i], original.unseenSum[i])
+		}
+		if clone.unseenSamples[i] != original.unseenSamples[i] {
+			t.Fatalf("clone unseenSamples[%d] = %v, want %v", i, clone.unseenSamples[i], original.unseenSamples[i])
+		}
+		if clone.EWMAUnseenAvg[i] != original.EWMAUnseenAvg[i] {
+			t.Fatalf("clone EWMAUnseenAvg[%d] = %v, want %v", i, clone.EWMAUnseenAvg[i], original.EWMAUnseenAvg[i])
+		}
+	}
+
+	clone.cm[0].pages[0][0] += 100
+	if clone.cm[0].pages[0][0] == original.cm[0].pages[0][0] {
+		t.Fatalf("clone shares inner CMS page storage with original")
+	}
+
+	clone.unseenSum[0] += 100
+	if clone.unseenSum[0] == original.unseenSum[0] {
+		t.Fatalf("clone shares unseenSum storage with original")
+	}
+
+	clone.unseenSamples[0]++
+	if clone.unseenSamples[0] == original.unseenSamples[0] {
+		t.Fatalf("clone shares unseenSamples storage with original")
+	}
+
+	clone.EWMAUnseenAvg[0] += 100
+	if clone.EWMAUnseenAvg[0] == original.EWMAUnseenAvg[0] {
+		t.Fatalf("clone shares EWMAUnseenAvg storage with original")
+	}
+}

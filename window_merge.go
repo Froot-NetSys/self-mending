@@ -20,6 +20,12 @@ type MergedRange struct {
 	Sketch    SelfMendingCountMinSketch
 	HasSketch bool
 	Windows   int // number of windows that contributed
+
+	// MergeErr records why the merged Sketch is unavailable when HasSketch is
+	// false despite windows contributing. The exact Stats are still usable; a
+	// non-nil MergeErr signals an unexpected combine failure that callers should
+	// surface rather than silently ignore.
+	MergeErr error
 }
 
 // windowsOverlapping returns the series' live windows (retained closed ring plus
@@ -87,12 +93,15 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 	}
 
 	merged := MergedRange{Stats: stats, Windows: len(wins)}
-	// Wire the (currently stubbed) sketch combine: a single-window range returns
-	// the lone sketch; a multi-window range yields ErrMergeNotImplemented until
-	// the merge PR lands, in which case we simply leave HasSketch false.
+	// Combine the per-window sketches into one. On the (unexpected) error path we
+	// degrade gracefully — the exact per-window Stats above still stand — but we
+	// surface the error via MergeErr rather than swallowing it, so a real combine
+	// failure is not mistaken for "no sketch requested".
 	if sk, err := Merge(sketches); err == nil {
 		merged.Sketch = sk
 		merged.HasSketch = true
+	} else {
+		merged.MergeErr = err
 	}
 	return merged, true
 }

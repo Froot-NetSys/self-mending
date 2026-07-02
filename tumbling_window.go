@@ -251,10 +251,15 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 		return err
 	}
 	start := s.cfg.Origin + index*s.cfg.WindowSize
+	end := start + s.cfg.WindowSize
+	// Stamp the window's [start, end) onto the sketch so Merge can reconstruct the
+	// covering time span of a merged range. Expand preserves these on resize, and
+	// Clone copies them, so the stamp survives the merge pipeline.
+	cms.SetTimeRange(start, end)
 	s.cur = &TumblingWindow{
 		index: index,
 		start: start,
-		end:   start + s.cfg.WindowSize,
+		end:   end,
 		cms:   cms,
 	}
 	return nil

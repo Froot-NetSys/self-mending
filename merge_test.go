@@ -98,6 +98,13 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 	if mr.MergeErr != nil {
 		t.Errorf("MergeErr = %v, want nil on a successful merge", mr.MergeErr)
 	}
+	// Windows 0..2 span [0,10) [10,20) [20,30); the merged sketch covers their union.
+	if got := mr.Sketch.MinTime(); got != 0 {
+		t.Errorf("merged MinTime = %d, want 0", got)
+	}
+	if got := mr.Sketch.MaxTime(); got != 30 {
+		t.Errorf("merged MaxTime = %d, want 30", got)
+	}
 
 	// A single-window span merges trivially: stats from that window and a usable
 	// merged sketch.
@@ -110,6 +117,13 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 	}
 	if !mr1.HasSketch {
 		t.Errorf("HasSketch = false, want true for a single-window range")
+	}
+	// A single window [0,10) merges into a sketch covering exactly that span.
+	if got := mr1.Sketch.MinTime(); got != 0 {
+		t.Errorf("single-window merged MinTime = %d, want 0", got)
+	}
+	if got := mr1.Sketch.MaxTime(); got != 10 {
+		t.Errorf("single-window merged MaxTime = %d, want 10", got)
 	}
 
 	// Unknown series declines.

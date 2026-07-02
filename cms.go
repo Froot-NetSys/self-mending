@@ -188,6 +188,19 @@ func (s CountMinSketch) Row() int { return s.row }
 // Col returns the number of colums
 func (s CountMinSketch) Col() int { return s.col }
 
+// MinTime and MaxTime report the [MinTime, MaxTime) time span this sketch
+// covers. They are meaningful only after SetTimeRange has stamped them (e.g. a
+// tumbling window records its [start, end) here); a fresh sketch reports 0/0.
+func (s CountMinSketch) MinTime() int64 { return s.min_time }
+func (s CountMinSketch) MaxTime() int64 { return s.max_time }
+
+// SetTimeRange records the [minTime, maxTime) span this sketch covers. Merge
+// reconciles these across inputs so a merged sketch reports the union span.
+func (s *CountMinSketch) SetTimeRange(minTime, maxTime int64) {
+	s.min_time = minTime
+	s.max_time = maxTime
+}
+
 // baseHash hashes key once with xxhash and folds in the sketch seed. All row
 // columns and (for self-mending) the sub-sketch split are derived from this one
 // 64-bit value, so a key is hashed exactly once per operation. No finalizer mix

@@ -103,6 +103,31 @@ func (s SelfMendingCountMinSketch) NumSubSketches() int {
 	return len(s.cm)
 }
 
+// MinTime and MaxTime report the [MinTime, MaxTime) span this sketch covers,
+// stamped via SetTimeRange (all sub-sketches share the same span). A sketch
+// whose span was never stamped reports 0/0.
+func (s SelfMendingCountMinSketch) MinTime() int64 {
+	if len(s.cm) == 0 {
+		return 0
+	}
+	return s.cm[0].MinTime()
+}
+
+func (s SelfMendingCountMinSketch) MaxTime() int64 {
+	if len(s.cm) == 0 {
+		return 0
+	}
+	return s.cm[0].MaxTime()
+}
+
+// SetTimeRange stamps the covering [minTime, maxTime) span onto every
+// sub-sketch, so Merge can reconcile the span across a set of sketches.
+func (s *SelfMendingCountMinSketch) SetTimeRange(minTime, maxTime int64) {
+	for i := range s.cm {
+		s.cm[i].SetTimeRange(minTime, maxTime)
+	}
+}
+
 // splitFromHash routes a key to a sub-sketch from the same base hash used for
 // the row columns. It remixes the hash (folding in splitSeed) so the routing is
 // decorrelated from the column derivation (which uses the low/high 32 bits of

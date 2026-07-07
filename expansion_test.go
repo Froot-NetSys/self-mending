@@ -67,6 +67,96 @@ func TestCountMinSketchExpandCopiesCellsAppendedEarlierInSameCall(t *testing.T) 
 	})
 }
 
+func TestVirtualExpandedColumnSources(t *testing.T) {
+	tests := []struct {
+		name         string
+		col          int
+		globalMinCol int
+		targetCol    int
+		want         []int
+	}{
+		{
+			name:         "no expansion",
+			col:          4,
+			globalMinCol: 2,
+			targetCol:    4,
+			want:         []int{0, 1, 2, 3},
+		},
+		{
+			name:         "expand base row by one",
+			col:          4,
+			globalMinCol: 2,
+			targetCol:    5,
+			want:         []int{0, 1, 2, 3, 0},
+		},
+		{
+			name:         "expand base row by two",
+			col:          4,
+			globalMinCol: 2,
+			targetCol:    6,
+			want:         []int{0, 1, 2, 3, 0, 1},
+		},
+		{
+			name:         "expand base row across repeated base",
+			col:          4,
+			globalMinCol: 2,
+			targetCol:    9,
+			want:         []int{0, 1, 2, 3, 0, 1, 2, 3, 0},
+		},
+		{
+			name:         "expand row with partial tail",
+			col:          6,
+			globalMinCol: 2,
+			targetCol:    8,
+			want:         []int{0, 1, 2, 3, 4, 5, 2, 3},
+		},
+		{
+			name:         "expand partial tail and cross next base boundary",
+			col:          6,
+			globalMinCol: 2,
+			targetCol:    10,
+			want:         []int{0, 1, 2, 3, 4, 5, 2, 3, 0, 1},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			indexBaseSize, indexBaseBits := indexLevel(tc.col, tc.globalMinCol)
+
+			s := CountMinSketch{
+				col:             tc.col,
+				global_min_col:  tc.globalMinCol,
+				index_base_size: indexBaseSize,
+				index_base_bits: indexBaseBits,
+			}
+
+			got, err := s.virtualExpandedColumnSources(tc.targetCol)
+			if err != nil {
+				t.Fatalf("virtualExpandedColumnSources: %v", err)
+			}
+
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("sources = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVirtualExpandedColumnSourcesRejectsSmallerTarget(t *testing.T) {
+	indexBaseSize, indexBaseBits := indexLevel(6, 2)
+
+	s := CountMinSketch{
+		col:             6,
+		global_min_col:  2,
+		index_base_size: indexBaseSize,
+		index_base_bits: indexBaseBits,
+	}
+
+	if _, err := s.virtualExpandedColumnSources(5); err == nil {
+		t.Fatalf("virtualExpandedColumnSources smaller target error = nil, want error")
+	}
+}
+
 func expandTestMustExpand(t *testing.T, s *CountMinSketch, additionalSize int) {
 	t.Helper()
 	if err := s.Expand(additionalSize); err != nil {

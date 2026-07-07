@@ -142,9 +142,9 @@ type TumblingConfig struct {
 	WindowSize int64 // window length in timestamp units; must be > 0
 	Origin     int64 // alignment epoch; windowIndex = floor((t-Origin)/WindowSize)
 
-	Row       int      // fixed number of hash rows per sub-sketch
-	Seed1     []uint32 // row hash seeds; len must be >= min(Row, CM_ROW_NO)
-	SplitSeed uint32   // seed routing keys between the two sub-sketches
+	Row       int    // fixed number of hash rows per sub-sketch
+	Seed      uint64 // 64-bit hash seed; per-row independence comes from rowMul, not this
+	SplitSeed uint32 // seed routing keys between the two sub-sketches
 
 	InitCol int // even width of the first window (per series); must be > 0
 	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
@@ -246,7 +246,7 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
 	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	if err != nil {
 		return err
 	}
@@ -422,14 +422,6 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	}
 	if cfg.Row <= 0 {
 		return nil, errors.New("TumblingWindowManager: Row must be positive")
-	}
-
-	effRow := cfg.Row
-	if effRow > CM_ROW_NO {
-		effRow = CM_ROW_NO
-	}
-	if len(cfg.Seed1) < effRow {
-		return nil, fmt.Errorf("TumblingWindowManager: need at least %d row hash seeds, got %d", effRow, len(cfg.Seed1))
 	}
 
 	if cfg.InitCol <= 0 {

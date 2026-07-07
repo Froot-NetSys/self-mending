@@ -12,7 +12,7 @@ func TestPagedReuseSteadyStateAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race")
 	}
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	// Warm the pools so the first measured cycle reuses pages.
 	for i := 0; i < 64; i++ {
@@ -40,7 +40,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race")
 	}
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	widths := []int{8, 64, 512, 2048, CM_COL_NO}
 
 	// Warm every width once; uniform pages mean any freed page serves any width.
@@ -69,7 +69,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 // to a new sketch must be zeroed, so counts from a freed sketch never leak into
 // the next one that reuses its pages.
 func TestPagedReuseCorrectness(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	// Fill a wide sketch, then free it so its pages return to the pool.
 	hot, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)

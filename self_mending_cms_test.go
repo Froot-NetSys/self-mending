@@ -6,17 +6,16 @@ import (
 )
 
 func TestSelfMendingValidation(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	cases := []struct {
 		name  string
 		row   int
 		col   int
-		seeds []uint32
+		seeds uint64
 	}{
 		{"row <= 0", 0, 16, seeds},
 		{"col <= 0", CM_ROW_NO, 0, seeds},
 		{"odd col", CM_ROW_NO, 15, seeds},
-		{"too few seeds", CM_ROW_NO, 16, seeds[:CM_ROW_NO-1]},
 	}
 	for _, c := range cases {
 		if _, err := NewSelfMeasuringCountMinSketch(c.row, c.col, c.seeds, 99, c.col); err == nil {
@@ -26,7 +25,7 @@ func TestSelfMendingValidation(t *testing.T) {
 }
 
 func TestSelfMendingSplitDeterministic(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 12345, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -48,7 +47,7 @@ func TestSelfMendingSplitDeterministic(t *testing.T) {
 }
 
 func TestSelfMendingBasicCount(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 777, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -71,7 +70,7 @@ func TestSelfMendingBasicCount(t *testing.T) {
 }
 
 func TestSelfMendingUnseenSamplesInvariant(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 555, CM_MIN_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -117,7 +116,7 @@ func findKeyWithSplit(s SelfMendingCountMinSketch, want int) string {
 // processed, the unseen error is measured against cms2, which already holds 3
 // counts in its shared cell, so each of a's two inserts records an error of 3.
 func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, seeds, 31337, 2)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -161,7 +160,7 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 }
 
 func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	original, err := NewSelfMeasuringCountMinSketch(2, 8, seeds, 12345, 4)
 	if err != nil {

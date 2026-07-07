@@ -14,7 +14,7 @@ func unseenSeriesConfig() TumblingConfig {
 		WindowSize:      1000,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         16,
 		Retain:          8,

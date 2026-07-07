@@ -17,7 +17,7 @@ func indexConfig() TumblingConfig {
 		WindowSize: 100000,
 		Origin:     0,
 		Row:        4,
-		Seed1:      testSeeds(4),
+		Seed:       testSeed,
 		SplitSeed:  0x1234,
 		InitCol:    64,
 		Retain:     4,

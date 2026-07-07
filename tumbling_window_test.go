@@ -11,7 +11,7 @@ func baseConfig() TumblingConfig {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         64,
 		Retain:          3,
@@ -35,7 +35,6 @@ func TestConfigValidation(t *testing.T) {
 	}{
 		{"zero window", func(c *TumblingConfig) { c.WindowSize = 0 }},
 		{"zero row", func(c *TumblingConfig) { c.Row = 0 }},
-		{"too few seeds", func(c *TumblingConfig) { c.Seed1 = []uint32{1} }},
 		{"zero initcol", func(c *TumblingConfig) { c.InitCol = 0 }},
 	}
 	for _, tc := range cases {

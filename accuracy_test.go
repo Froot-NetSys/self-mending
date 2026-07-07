@@ -143,7 +143,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		t.Fatalf("CM_COL_NO=%d must be divisible by sub-sketches=%d", CM_COL_NO, p.subSketches)
 	}
 
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	sm, err := NewSelfMeasuringCountMinSketchWithSubSketches(
 		CM_ROW_NO,
 		CM_COL_NO,

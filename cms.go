@@ -105,7 +105,11 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 }
 
 // Notice! global_min_cms_col should be identical for all CMS in the same data source!
-func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s CountMinSketch, err error) {
+//
+// seed is the single 64-bit hash seed. Per-row independence comes from the
+// per-row mixing constants in rowMul (see positionFromBase), not from the seed,
+// so one seed is all the sketch needs regardless of row count.
+func NewCountMinSketch(row, col int, seed uint64, global_min_cms_col int) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
 	}
@@ -132,18 +136,6 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 	global_min_col := global_min_cms_col
 
 	index_base_size, index_base_bits := indexLevel(col, global_min_col)
-
-	if len(seed1) < row {
-		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
-	}
-
-	// Double hashing needs a single 64-bit seed, not one per row. Fold the first
-	// one or two input seeds into it so callers that pass distinct seed sets still
-	// get distinct column families (and existing call sites keep working).
-	seed := uint64(seed1[0])
-	if len(seed1) > 1 {
-		seed |= uint64(seed1[1]) << 32
-	}
 
 	n := row * col
 	total := 3*n + 2*row // count + sum + sum2 regions, plus l1 and l2 vectors
@@ -395,31 +387,12 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	return nil
 }
 
-// seedSliceFromFolded reconstructs a seed slice from the folded 64-bit seed used
-// internally by a CountMinSketch. NewCountMinSketch folds only seed1[0] and
-// seed1[1] into the 64-bit seed, but it also requires len(seed1) >= row. Callers
-// that rebuild a sketch from an existing one (Clone, Merge) only have the folded
-// seed, so pad the slice out to row entries; the padding is never read.
-func seedSliceFromFolded(seed uint64, row int) []uint32 {
-	if row < 2 {
-		row = 2
-	}
-	seed1 := make([]uint32, row)
-	seed1[0] = uint32(seed)
-	seed1[1] = uint32(seed >> 32)
-	return seed1
-}
-
 func (s CountMinSketch) Clone() (CountMinSketch, error) {
 	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
 		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
 	}
 
-	// The whole seed is folded into the 64-bit s.seed, so only the first two
-	// uint32s carry information; the rest exist solely to satisfy the
-	// constructor's len(seed1) >= row check for sketches with row > 2.
-	seed1 := seedSliceFromFolded(s.seed, s.row)
-	clone, err := NewCountMinSketch(s.row, s.col, seed1, s.global_min_col)
+	clone, err := NewCountMinSketch(s.row, s.col, s.seed, s.global_min_col)
 	if err != nil {
 		return CountMinSketch{}, err
 	}

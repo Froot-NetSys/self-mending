@@ -7,7 +7,7 @@ import (
 )
 
 func TestMergeTrivialAndIncompatibleCases(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	mk := func(row int) SelfMendingCountMinSketch {
 		s, err := NewSelfMeasuringCountMinSketch(row, CM_MIN_COL_NO*2, seeds, 12345, CM_MIN_COL_NO)
 		if err != nil {
@@ -61,7 +61,7 @@ func mergeRangeConfig() TumblingConfig {
 		WindowSize:      10,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         64,
 		GlobalMinCMSCol: 16,
@@ -133,7 +133,7 @@ func TestMergeRangeAggregatesWindows(t *testing.T) {
 }
 
 func TestMergeCountMinSketchesSameSizeValidation(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := mergeTestNewCMS(t, 2, 4, seeds, 2)
 	defer func() { _ = a.FreeCountSketch() }()
@@ -157,7 +157,7 @@ func TestMergeCountMinSketchesSameSizeValidation(t *testing.T) {
 		t.Fatalf("merge with different col error = nil, want error")
 	}
 
-	diffSeed := mergeTestNewCMS(t, 2, 4, []uint32{111, 222}, 2)
+	diffSeed := mergeTestNewCMS(t, 2, 4, uint64(111)|uint64(222)<<32, 2)
 	defer func() { _ = diffSeed.FreeCountSketch() }()
 	if err := mergeCountMinSketchesSameSize(&a, diffSeed); err == nil {
 		t.Fatalf("merge with different seed error = nil, want error")
@@ -165,7 +165,7 @@ func TestMergeCountMinSketchesSameSizeValidation(t *testing.T) {
 }
 
 func TestMergeCountMinSketchesSameSizeAddsRegionsAndRecomputesNorms(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := mergeTestNewCMS(t, 2, 4, seeds, 2)
 	defer func() { _ = a.FreeCountSketch() }()
@@ -197,7 +197,7 @@ func TestMergeCountMinSketchesSameSizeAddsRegionsAndRecomputesNorms(t *testing.T
 	testHelpersAssertNorms(t, &a, want)
 }
 
-func mergeTestNewCMS(t *testing.T, row, col int, seeds []uint32, globalMinCol int) CountMinSketch {
+func mergeTestNewCMS(t *testing.T, row, col int, seeds uint64, globalMinCol int) CountMinSketch {
 	t.Helper()
 
 	s, err := NewCountMinSketch(row, col, seeds, globalMinCol)
@@ -208,7 +208,7 @@ func mergeTestNewCMS(t *testing.T, row, col int, seeds []uint32, globalMinCol in
 }
 
 func TestMergeSelfMendingCountMinSketchesSameSizeValidation(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
 	defer func() { _ = a.FreeCountSketch() }()
@@ -247,7 +247,7 @@ func TestMergeSelfMendingCountMinSketchesSameSizeValidation(t *testing.T) {
 }
 
 func TestMergeSelfMendingCountMinSketchesSameSizeMergesCMSAndUnseenState(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
 	defer func() { _ = a.FreeCountSketch() }()
@@ -319,7 +319,7 @@ func TestMergeSelfMendingCountMinSketchesSameSizeMergesCMSAndUnseenState(t *test
 }
 
 func TestMergeValidation(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	if _, err := Merge(nil); err == nil {
 		t.Fatalf("Merge(nil) error = nil, want error")
@@ -354,7 +354,7 @@ func TestMergeValidation(t *testing.T) {
 	}
 }
 func TestMergeExpandsAndCombinesSelfMendingSketches(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	wide := testNewSelfMendingCMS(t, 2, 12, 2, seeds, 12345, 4)
 	defer func() { _ = wide.FreeCountSketch() }()
@@ -457,7 +457,7 @@ func testNewSelfMendingCMS(
 	row int,
 	col int,
 	numSubSketches int,
-	seeds []uint32,
+	seeds uint64,
 	splitSeed uint32,
 	globalMinCMSCol int,
 ) SelfMendingCountMinSketch {
@@ -492,15 +492,15 @@ func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 	}
 }
 
-// TestMergeAtFullRowWidth is a regression test for a Clone/Merge seed bug: the
-// folded 64-bit seed was expanded back into a 2-element seed slice, which fails
-// the constructor's len(seed1) >= row check for any sketch wider than 2 rows.
-// The production configuration uses row = CM_ROW_NO (> 2), so every Merge failed
-// there while the row=2 unit tests stayed green. Exercise a realistic width so a
-// regression is caught by the merge tests themselves rather than only by the
-// higher-level MergeRange/stub tests.
+// TestMergeAtFullRowWidth exercises Clone/Merge at the production row width
+// (row = CM_ROW_NO > 2) rather than only the row=2 unit-test width. It is a
+// regression test for a historical Clone/Merge seed bug that only surfaced at
+// row > 2; the single-uint64 seed now makes that failure mode impossible by
+// construction, but keeping a realistic width means a future regression is
+// caught by the merge tests themselves rather than only by the higher-level
+// MergeRange/stub tests.
 func TestMergeAtFullRowWidth(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := testNewSelfMendingCMS(t, CM_ROW_NO, 8, 2, seeds, 12345, 4)
 	defer func() { _ = a.FreeCountSketch() }()
@@ -552,7 +552,7 @@ func TestMergeAtFullRowWidth(t *testing.T) {
 // merged range's start was pinned to the epoch. The merged bounds must span the
 // union of the inputs' bounds.
 func TestMergeReconcilesTimeBounds(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	a := testNewSelfMendingCMS(t, 2, 8, 2, seeds, 12345, 4)
 	defer func() { _ = a.FreeCountSketch() }()

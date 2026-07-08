@@ -133,7 +133,6 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 }
 
 func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
-	seed1 := seedSliceFromFolded(src.cm[0].seed, src.Row())
 	numSubSketches := src.NumSubSketches()
 	totalCol := src.SubSketchCol() * numSubSketches
 	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches
@@ -142,7 +141,7 @@ func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfM
 		src.Row(),
 		totalCol,
 		numSubSketches,
-		seed1,
+		src.cm[0].seed,
 		src.splitSeed,
 		globalMinCMSCol,
 	)

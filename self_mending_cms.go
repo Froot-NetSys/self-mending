@@ -26,17 +26,17 @@ type SelfMendingCountMinSketch struct {
 func NewSelfMeasuringCountMinSketch(
 	row int,
 	col int,
-	seed1 []uint32,
+	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
-	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed, global_min_cms_col)
+	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed, splitSeed, global_min_cms_col)
 }
 
 func NewSelfMeasuringCountMinSketchWithSubSketches(
 	row int,
 	col int,
 	numSubSketches int,
-	seed1 []uint32,
+	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
@@ -64,17 +64,9 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col/numSubSketches should be positive")
 	}
 
-	effectiveRow := row
-	if effectiveRow > CM_ROW_NO {
-		effectiveRow = CM_ROW_NO
-	}
-	if len(seed1) < effectiveRow {
-		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: not enough row hash seeds")
-	}
-
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col/numSubSketches)
+		cm, err := NewCountMinSketch(row, subCol, seed, global_min_cms_col/numSubSketches)
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()
@@ -302,7 +294,6 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
 	}
 
-	seed1 := seedSliceFromFolded(s.cm[0].seed, s.row)
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
 	totalCol := s.subCol * len(s.cm)
 
@@ -311,7 +302,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		s.row,
 		totalCol,
 		len(s.cm),
-		seed1,
+		s.cm[0].seed,
 		s.splitSeed,
 		globalMinCMSCol,
 	)

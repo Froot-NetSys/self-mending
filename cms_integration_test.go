@@ -8,7 +8,7 @@ import (
 func TestExpandColumnHashCompatibilityFullExpansion(t *testing.T) {
 	const globalMinCol = 4
 
-	s, err := NewCountMinSketch(1, 8, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 8, uint64(1), globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestExpandColumnHashCompatibilityFullExpansion(t *testing.T) {
 func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 	const globalMinCol = 4
 
-	s, err := NewCountMinSketch(1, 5, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 5, uint64(1), globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestExpandColumnHashCompatibilityPartialExpansion(t *testing.T) {
 func TestExpandColumnHashCompatibilityAfterMutatingExpandedCells(t *testing.T) {
 	const globalMinCol = 4
 
-	s, err := NewCountMinSketch(1, 4, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 4, uint64(1), globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestExpandColumnHashCompatibilityAfterMutatingExpandedCells(t *testing.T) {
 func TestExpandColumnHashCompatibilityAfterMutatingExpandedCellsGlobalMinCol2(t *testing.T) {
 	const globalMinCol = 2
 
-	s, err := NewCountMinSketch(1, 7, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 7, uint64(1), globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestExpandColumnHashCompatibilityAfterMutatingExpandedCellsGlobalMinCol2(t 
 func TestColumnFromHashSameElementReroutesAfterExpand(t *testing.T) {
 	const globalMinCol = 4
 
-	s, err := NewCountMinSketch(1, 6, []uint32{1}, globalMinCol)
+	s, err := NewCountMinSketch(1, 6, uint64(1), globalMinCol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestColumnFromHashSameElementReroutesWhenSuffixGrowsFromOneBitToTwoBits(t *
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := NewCountMinSketch(1, 4, []uint32{1}, globalMinCol)
+			s, err := NewCountMinSketch(1, 4, uint64(1), globalMinCol)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -37,7 +37,7 @@ func buildAdaptedPopulation(t *testing.T) []subSize {
 		WindowSize:      1000,
 		Origin:          0,
 		Row:             CM_ROW_NO,
-		Seed1:           testSeeds(CM_ROW_NO),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         64,
 		MaxCol:          2 * CM_COL_NO,
@@ -174,7 +174,7 @@ func TestPageSizeRealHeap(t *testing.T) {
 		useful += uc
 	}
 
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	var m1, m2 runtime.MemStats
 	runtime.GC()
 	runtime.GC()

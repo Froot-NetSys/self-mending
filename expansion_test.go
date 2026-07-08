@@ -6,7 +6,7 @@ import (
 )
 
 func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T) {
-	s, err := NewCountMinSketch(2, 4, []uint32{1, 2}, 2)
+	s, err := NewCountMinSketch(2, 4, uint64(1)|uint64(2)<<32, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 }
 
 func TestCountMinSketchExpandCopiesCellsAppendedEarlierInSameCall(t *testing.T) {
-	s, err := NewCountMinSketch(1, 2, []uint32{1}, 2)
+	s, err := NewCountMinSketch(1, 2, uint64(1), 2)
 	if err != nil {
 		t.Fatal(err)
 	}

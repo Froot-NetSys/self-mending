@@ -106,6 +106,51 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 	return merged, true
 }
 
+// topKMerged answers a heavy-hitters query over [mint, maxt] and also returns
+// the MergedRange it ranked on. It unions the tracked candidate keys from every
+// window overlapping the range (O(HeavyHitters) keys per window) and ranks them
+// by their estimate on the merged sketch covering the range, returning the k
+// highest (ties broken by key). Re-estimating on the merged sketch — rather than
+// summing per-window heap counts — gives the correct ranking across windows even
+// for a key that is a heavy hitter in only some of them. Returning the merged
+// range lets a caller that also needs range stats (sample count, unseen error)
+// reuse this single merge instead of merging twice. The bool is false when no
+// window overlaps the range, a contributing window has heavy-hitter tracking
+// disabled, or the merged sketch is unavailable.
+func (s *WindowedSeries) topKMerged(k int, mint, maxt int64) ([]KeyCount, MergedRange, bool) {
+	wins := s.windowsOverlapping(mint, maxt)
+	if len(wins) == 0 {
+		return nil, MergedRange{}, false
+	}
+	cand := make(map[string]struct{})
+	for _, w := range wins {
+		if w.hh == nil {
+			return nil, MergedRange{}, false // tracking disabled: caller must fall back
+		}
+		for _, key := range w.hh.keys() {
+			cand[key] = struct{}{}
+		}
+	}
+	merged, ok := s.mergeRange(mint, maxt)
+	if !ok || !merged.HasSketch {
+		return nil, MergedRange{}, false
+	}
+	// cand may be empty (covered range, nothing observed yet): pairs is then empty
+	// and merged still carries the range stats.
+	pairs := make([]KeyCount, 0, len(cand))
+	for key := range cand {
+		pairs = append(pairs, KeyCount{Key: key, Count: merged.Sketch.EstimateStringCount(key)})
+	}
+	return sortDescTopK(pairs, k), merged, true
+}
+
+// topK is topKMerged without the merged range, for callers that only want the
+// ranking.
+func (s *WindowedSeries) topK(k int, mint, maxt int64) ([]KeyCount, bool) {
+	pairs, _, ok := s.topKMerged(k, mint, maxt)
+	return pairs, ok
+}
+
 // MergeRange merges the windows of seriesID overlapping [mint, maxt]. The bool
 // is false if the series is unknown or has no window in the range.
 func (m *TumblingWindowManager) MergeRange(seriesID string, mint, maxt int64) (MergedRange, bool) {
@@ -129,4 +174,34 @@ func (ps *SelfMendingSketches) MergeRange(lset labels.Labels, mint, maxt int64) 
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	return s.windows.mergeRange(mint, maxt)
+}
+
+// TopK returns the k most frequent keys of series lset over [mint, maxt],
+// highest count first. It uses the per-window heavy-hitter heaps to bound the
+// candidate set to O(HeavyHitters) keys per window and the merged sketch to rank
+// them, so it never enumerates the full distinct-key space. Requires
+// TumblingConfig.HeavyHitters > 0. The bool is false if the series is unknown,
+// no retained window overlaps the range, or heavy-hitter tracking is disabled.
+func (ps *SelfMendingSketches) TopK(lset labels.Labels, k int, mint, maxt int64) ([]KeyCount, bool) {
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return nil, false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.windows.topK(k, mint, maxt)
+}
+
+// TopKWithRange is TopK plus the MergedRange it ranked on, so a caller that also
+// needs the range's stats (sample count, unseen error, width) can reuse the same
+// merge instead of calling MergeRange separately. See TopK for the semantics and
+// the false conditions.
+func (ps *SelfMendingSketches) TopKWithRange(lset labels.Labels, k int, mint, maxt int64) ([]KeyCount, MergedRange, bool) {
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return nil, MergedRange{}, false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.windows.topKMerged(k, mint, maxt)
 }

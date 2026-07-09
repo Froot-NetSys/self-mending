@@ -90,7 +90,7 @@ func TestSelfMendingTopKRangeMatchesExact(t *testing.T) {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         512,
 		GlobalMinCMSCol: 16,
@@ -137,7 +137,7 @@ func TestTopKWithRangeReusesMerge(t *testing.T) {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         512,
 		GlobalMinCMSCol: 16,
@@ -201,7 +201,7 @@ func TestTopKDisabledByDefault(t *testing.T) {
 	}
 
 	cfg2 := TumblingConfig{
-		WindowSize: 100, Row: 4, Seed1: testSeeds(4), SplitSeed: 0x1234,
+		WindowSize: 100, Row: 4, Seed: testSeed, SplitSeed: 0x1234,
 		InitCol: 64, GlobalMinCMSCol: 16, Retain: 3, // HeavyHitters == 0
 	}
 	ps, err := NewSelfMendingSketches(cfg2)

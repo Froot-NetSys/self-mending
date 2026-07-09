@@ -164,13 +164,24 @@ type TumblingConfig struct {
 	Adapt      AdaptPolicy // nil => default target-error width controller
 	LatePolicy LatePolicy  // behaviour for late samples (default LateDrop)
 
-	// HeavyHitters is the capacity of the per-window top-k heavy-hitters heap. A
+	// HeavyHitters is the capacity of each per-window top-k heavy-hitters heap. A
 	// Count-Min Sketch answers point queries but cannot enumerate its keys, so a
 	// top-k answer would otherwise need the full distinct-key set. When
-	// HeavyHitters > 0, each window keeps a bounded min-heap of its highest-count
+	// HeavyHitters > 0, each window keeps a bounded min-heap of its highest-scoring
 	// keys (O(HeavyHitters) space, updated on insert from the sketch estimate),
 	// enabling TopK without tracking every distinct key. 0 (default) disables it.
 	HeavyHitters int
+
+	// HeavyHitterMetrics lists the rankings each window tracks, one heap per entry
+	// (so the cost is len(HeavyHitterMetrics) * HeavyHitters keys per window, and
+	// one extra sketch probe per insert per entry).
+	//
+	// A heap ranked by one metric cannot answer a top-k ranked by another: it
+	// retains only its own heaviest keys, and a key heavy by count can be light by
+	// mass. Track HHSum here if you intend to call TopKBy(..., HHSum, ...).
+	//
+	// nil defaults to []HeavyHitterMetric{HHCount}, which is what TopK uses.
+	HeavyHitterMetrics []HeavyHitterMetric
 }
 
 // TumblingWindow is a single [start, end) bucket owning one self-mending sketch.
@@ -181,7 +192,10 @@ type TumblingWindow struct {
 	cms     SelfMendingCountMinSketch
 	samples uint64
 	closed  bool
-	hh      *topKHeap // bounded heavy-hitters heap; nil when HeavyHitters == 0
+	// hh holds one bounded heavy-hitters heap per tracked ranking, indexed by
+	// HeavyHitterMetric. Entries are nil for rankings this window does not track
+	// (all of them when HeavyHitters == 0).
+	hh [numHeavyHitterMetrics]*TopKHeap
 }
 
 // Index returns the window's index relative to Origin.
@@ -199,23 +213,32 @@ func (w *TumblingWindow) Samples() uint64 { return w.samples }
 func (w *TumblingWindow) insert(key string, val float64) {
 	w.cms.SelfMendingCMProcessing(key, val)
 	w.samples++
-	if w.hh != nil {
-		// Offer the key with its just-updated sketch estimate so the heap tracks
-		// the current top-k. Counts are non-decreasing within a window, so this is
-		// the standard CMS+heap heavy-hitters update.
-		w.hh.offer(key, w.cms.EstimateStringCount(key))
+	// Offer the key to each tracked ranking's heap with that ranking's just-updated
+	// sketch estimate, so every heap tracks the current top-k under its own score.
+	// This is the standard CMS+heap heavy-hitters update; see
+	// HeavyHitterMetric.MonotoneUnder for when the admission argument holds.
+	for m := range w.hh {
+		if h := w.hh[m]; h != nil {
+			h.Offer(key, HeavyHitterMetric(m).Estimate(w.cms, key))
+		}
 	}
 }
 
-// TopK returns up to k tracked heavy hitters of this window, highest count
-// first (ties broken by key). The bool is false when heavy-hitter tracking is
-// disabled (TumblingConfig.HeavyHitters == 0). At most HeavyHitters keys are
-// tracked, so a request for more than that many returns only what was retained.
-func (w *TumblingWindow) TopK(k int) ([]KeyCount, bool) {
-	if w.hh == nil {
+// TopK returns up to k tracked heavy hitters of this window ranked by insertion
+// count, highest first (ties broken by key). It is TopKBy(HHCount, k).
+func (w *TumblingWindow) TopK(k int) ([]KeyCount, bool) { return w.TopKBy(HHCount, k) }
+
+// TopKBy returns up to k tracked heavy hitters of this window under the given
+// ranking, highest first (ties broken by key). The bool is false when this window
+// does not track that ranking — because heavy hitters are disabled
+// (TumblingConfig.HeavyHitters == 0) or the metric is absent from
+// TumblingConfig.HeavyHitterMetrics. At most HeavyHitters keys are tracked, so a
+// request for more than that many returns only what was retained.
+func (w *TumblingWindow) TopKBy(metric HeavyHitterMetric, k int) ([]KeyCount, bool) {
+	if !metric.Valid() || w.hh[metric] == nil {
 		return nil, false
 	}
-	return sortDescTopK(w.hh.snapshot(), k), true
+	return sortDescTopK(w.hh[metric].Snapshot(), k), true
 }
 
 // EstimateCount returns the sketch count estimate for key in this window.
@@ -289,7 +312,9 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 		cms:   cms,
 	}
 	if s.cfg.HeavyHitters > 0 {
-		w.hh = newTopKHeap(s.cfg.HeavyHitters)
+		for _, m := range s.cfg.HeavyHitterMetrics {
+			w.hh[m] = NewTopKHeap(s.cfg.HeavyHitters)
+		}
 	}
 	s.cur = w
 	return nil
@@ -480,6 +505,20 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	}
 	if cfg.HeavyHitters < 0 {
 		cfg.HeavyHitters = 0
+	}
+	// Default to the historical behaviour: a single count-ranked heap.
+	if len(cfg.HeavyHitterMetrics) == 0 {
+		cfg.HeavyHitterMetrics = []HeavyHitterMetric{HHCount}
+	}
+	seenMetric := make(map[HeavyHitterMetric]bool, len(cfg.HeavyHitterMetrics))
+	for _, m := range cfg.HeavyHitterMetrics {
+		if !m.Valid() {
+			return nil, fmt.Errorf("TumblingWindowManager: unknown HeavyHitterMetric %d", int(m))
+		}
+		if seenMetric[m] {
+			return nil, fmt.Errorf("TumblingWindowManager: HeavyHitterMetrics repeats %s", m)
+		}
+		seenMetric[m] = true
 	}
 	// Segment size of the expandable index scheme. Default to CM_MIN_COL_NO so that
 	// callers that don't care about expansion still get a valid (non-zero) value

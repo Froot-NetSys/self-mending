@@ -2,6 +2,7 @@ package self_mending
 
 import (
 	"errors"
+	"math"
 )
 
 const (
@@ -166,6 +167,57 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 		s.EWMAUnseenAvg[next] =
 			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
+}
+
+// RangeEstimate scores key across sketches without merging them.
+//
+// Merge widens every sketch to the widest and adds the cells; Expand *copies* a
+// key's cell into its widened position, so a key's cell value survives widening.
+// The sketches also share a seed, split seed and row count, so key routes to the
+// same sub-sketch in each. Therefore the merged cell at key's positions is
+// exactly the per-window sum, and
+//
+//	Estimate_merged(key) = min_r  sum_w  cell_w[r][pos_w(key, r)]
+//
+// which this computes directly: the key is hashed once, and each sketch only
+// recomputes its own columns (a few multiplies per row). No clone, no Expand, no
+// allocation, and nothing to free.
+//
+// Cost is O(len(sketches) * row) per key, against Merge's O(len(sketches) * row *
+// col) regardless of how many keys are scored. Prefer this while the number of
+// keys is well below col -- which is the heavy-hitters case, since the same keys
+// dominate every window and their union barely grows with the window count.
+//
+// It returns 0 for an empty slice. All sketches must be mergeable with each other
+// (same row, seed, split seed and sub-sketch count); RangeEstimate does not check,
+// because its callers hold sketches from one series, which always are.
+func RangeEstimate(key string, sketches []SelfMendingCountMinSketch) float64 {
+	if len(sketches) == 0 {
+		return 0
+	}
+	row := sketches[0].row
+	h := sketches[0].cm[0].baseHash(key)
+	idx := sketches[0].splitFromHash(h)
+
+	var accBuf [CM_ROW_NO]float64
+	var posBuf [CM_ROW_NO]int
+	acc, pos := accBuf[:row], posBuf[:row]
+
+	for i := range sketches {
+		sub := sketches[i].cm[idx]
+		sub.positionFromBase(h, pos)
+		sub.addRowCells(pos, acc)
+	}
+
+	// The same min-magnitude, signed estimator CountMinSketch.estimate uses.
+	res := math.MaxFloat64
+	best := 0
+	for r := 0; r < row; r++ {
+		if a := AbsFloat64(acc[r]); a < res {
+			res, best = a, r
+		}
+	}
+	return acc[best]
 }
 
 // EstimateString returns key's estimate under whatever this sketch accumulates.

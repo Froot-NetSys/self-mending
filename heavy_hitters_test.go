@@ -132,7 +132,7 @@ func TestSelfMendingTopKRangeMatchesExact(t *testing.T) {
 	}
 }
 
-func TestTopKWithRangeReusesMerge(t *testing.T) {
+func TestTopKWithStatsMatchesTopK(t *testing.T) {
 	cfg := TumblingConfig{
 		WindowSize:      100,
 		Origin:          0,
@@ -165,27 +165,25 @@ func TestTopKWithRangeReusesMerge(t *testing.T) {
 		}
 	}
 
-	// TopKWithRange must return the same ranking as TopK, plus a valid merged
-	// range whose stats describe the whole span.
+	// TopKWithStats must return the same ranking as TopK, plus exact range stats.
 	top, ok := ps.TopK(lset, 5, 0, 499)
 	if !ok {
 		t.Fatalf("TopK not ok")
 	}
-	topR, mr, okR := ps.TopKWithRange(lset, 5, 0, 499)
+	topR, stats, okR := ps.TopKWithStats(lset, 5, 0, 499)
 	if !okR {
-		t.Fatalf("TopKWithRange not ok")
+		t.Fatalf("TopKWithStats not ok")
 	}
 	if !equalStrings(keysOf(top), keysOf(topR)) {
-		t.Fatalf("TopKWithRange ranking %v != TopK %v", keysOf(topR), keysOf(top))
+		t.Fatalf("TopKWithStats ranking %v != TopK %v", keysOf(topR), keysOf(top))
 	}
-	if !mr.HasSketch {
-		t.Fatalf("merged range has no sketch")
+	if stats.Samples != uint64(len(vals)) {
+		t.Fatalf("Samples = %d, want %d", stats.Samples, len(vals))
 	}
-	if mr.Windows != 5 {
-		t.Fatalf("merged Windows = %d, want 5", mr.Windows)
-	}
-	if mr.Stats.Samples != uint64(len(vals)) {
-		t.Fatalf("merged Samples = %d, want %d", mr.Stats.Samples, len(vals))
+	// RangeStats agrees, and neither built a sketch to say so.
+	rs, ok := ps.RangeStats(lset, 0, 499)
+	if !ok || rs != stats {
+		t.Fatalf("RangeStats = %+v (ok=%v), want %+v", rs, ok, stats)
 	}
 }
 

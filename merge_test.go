@@ -164,7 +164,7 @@ func TestMergeCountMinSketchesSameSizeValidation(t *testing.T) {
 	}
 }
 
-func TestMergeCountMinSketchesSameSizeAddsRegionsAndRecomputesNorms(t *testing.T) {
+func TestMergeCountMinSketchesSameSizeAddsCells(t *testing.T) {
 	seeds := testSeed
 
 	a := mergeTestNewCMS(t, 2, 4, seeds, 2)
@@ -191,10 +191,7 @@ func TestMergeCountMinSketchesSameSizeAddsRegionsAndRecomputesNorms(t *testing.T
 		{55, 66, 77, 88},
 	}
 
-	testHelpersAssertRows(t, &a, testHelpersCount, want)
-	testHelpersAssertRows(t, &a, testHelpersSum, testHelpersScale2D(want, 10))
-	testHelpersAssertRows(t, &a, testHelpersSum2, testHelpersScale2D(want, 100))
-	testHelpersAssertNorms(t, &a, want)
+	testHelpersAssertRows(t, &a, want)
 }
 
 func mergeTestNewCMS(t *testing.T, row, col int, seeds uint64, globalMinCol int) CountMinSketch {
@@ -294,15 +291,9 @@ func TestMergeSelfMendingCountMinSketchesSameSizeMergesCMSAndUnseenState(t *test
 		{55, 44, 33, 22},
 	}
 
-	testHelpersAssertRows(t, &a.cm[0], testHelpersCount, wantCM0)
-	testHelpersAssertRows(t, &a.cm[0], testHelpersSum, testHelpersScale2D(wantCM0, 10))
-	testHelpersAssertRows(t, &a.cm[0], testHelpersSum2, testHelpersScale2D(wantCM0, 100))
-	testHelpersAssertNorms(t, &a.cm[0], wantCM0)
+	testHelpersAssertRows(t, &a.cm[0], wantCM0)
 
-	testHelpersAssertRows(t, &a.cm[1], testHelpersCount, wantCM1)
-	testHelpersAssertRows(t, &a.cm[1], testHelpersSum, testHelpersScale2D(wantCM1, 10))
-	testHelpersAssertRows(t, &a.cm[1], testHelpersSum2, testHelpersScale2D(wantCM1, 100))
-	testHelpersAssertNorms(t, &a.cm[1], wantCM1)
+	testHelpersAssertRows(t, &a.cm[1], wantCM1)
 
 	if a.unseenSum[0] != 20 || a.unseenSum[1] != 40 {
 		t.Fatalf("unseenSum = %v, want [20 40]", a.unseenSum)
@@ -427,15 +418,9 @@ func TestMergeExpandsAndCombinesSelfMendingSketches(t *testing.T) {
 		{97, 108, 119, 130, 145, 148},
 	}
 
-	testHelpersAssertRows(t, &merged.cm[0], testHelpersCount, wantCM0)
-	testHelpersAssertRows(t, &merged.cm[0], testHelpersSum, testHelpersScale2D(wantCM0, 10))
-	testHelpersAssertRows(t, &merged.cm[0], testHelpersSum2, testHelpersScale2D(wantCM0, 100))
-	testHelpersAssertNorms(t, &merged.cm[0], wantCM0)
+	testHelpersAssertRows(t, &merged.cm[0], wantCM0)
 
-	testHelpersAssertRows(t, &merged.cm[1], testHelpersCount, wantCM1)
-	testHelpersAssertRows(t, &merged.cm[1], testHelpersSum, testHelpersScale2D(wantCM1, 10))
-	testHelpersAssertRows(t, &merged.cm[1], testHelpersSum2, testHelpersScale2D(wantCM1, 100))
-	testHelpersAssertNorms(t, &merged.cm[1], wantCM1)
+	testHelpersAssertRows(t, &merged.cm[1], wantCM1)
 
 	if merged.unseenSum[0] != 26 || merged.unseenSum[1] != 60 {
 		t.Fatalf("unseenSum = %v, want [26 60]", merged.unseenSum)
@@ -485,9 +470,7 @@ func mergeTestSetRows(t *testing.T, s *CountMinSketch, rows [][]float64) {
 			t.Fatalf("row %d length = %d, want %d", r, len(vals), s.col)
 		}
 		for c, v := range vals {
-			testHelpersSetRegionCell(s, testHelpersCount, r, c, v)
-			testHelpersSetRegionCell(s, testHelpersSum, r, c, v*10)
-			testHelpersSetRegionCell(s, testHelpersSum2, r, c, v*100)
+			testHelpersSetCell(s, r, c, v)
 		}
 	}
 }
@@ -535,13 +518,13 @@ func TestMergeAtFullRowWidth(t *testing.T) {
 
 	// Count estimates are upper bounds; the merged sketch must be at least the
 	// summed true counts across both inputs.
-	if got := merged.EstimateStringCount("apple"); got < 2 {
+	if got := merged.EstimateString("apple"); got < 2 {
 		t.Fatalf("merged count(apple) = %v, want >= 2 (inserted in both inputs)", got)
 	}
-	if got := merged.EstimateStringCount("banana"); got < 1 {
+	if got := merged.EstimateString("banana"); got < 1 {
 		t.Fatalf("merged count(banana) = %v, want >= 1", got)
 	}
-	if got := merged.EstimateStringCount("cherry"); got < 1 {
+	if got := merged.EstimateString("cherry"); got < 1 {
 		t.Fatalf("merged count(cherry) = %v, want >= 1", got)
 	}
 }

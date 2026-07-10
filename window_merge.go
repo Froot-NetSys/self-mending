@@ -127,7 +127,7 @@ func (s *WindowedSeries) topKMerged(k int, mint, maxt int64) ([]KeyCount, Merged
 		if w.hh == nil {
 			return nil, MergedRange{}, false // tracking disabled: caller must fall back
 		}
-		for _, key := range w.hh.keys() {
+		for _, key := range w.hh.Keys() {
 			cand[key] = struct{}{}
 		}
 	}
@@ -139,7 +139,7 @@ func (s *WindowedSeries) topKMerged(k int, mint, maxt int64) ([]KeyCount, Merged
 	// and merged still carries the range stats.
 	pairs := make([]KeyCount, 0, len(cand))
 	for key := range cand {
-		pairs = append(pairs, KeyCount{Key: key, Count: merged.Sketch.EstimateStringCount(key)})
+		pairs = append(pairs, KeyCount{Key: key, Count: merged.Sketch.EstimateString(key)})
 	}
 	return sortDescTopK(pairs, k), merged, true
 }

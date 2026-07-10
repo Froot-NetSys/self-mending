@@ -23,11 +23,9 @@ func mergeCountMinSketchesSameSize(a *CountMinSketch, b CountMinSketch) error {
 		return errors.New("self_mending: CountMinSketch merge requires matching col")
 	}
 
-	for i := 0; i < 3*a.n; i++ {
+	for i := 0; i < a.n; i++ {
 		a.pages[i>>pageShift][i&pageMask] += b.pages[i>>pageShift][i&pageMask]
 	}
-
-	recomputeCountMinSketchNorms(a)
 
 	if b.min_time < a.min_time {
 		a.min_time = b.min_time

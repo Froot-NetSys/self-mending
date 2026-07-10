@@ -46,23 +46,31 @@ func TestCountMinSketchSingleKeyExact(t *testing.T) {
 	}
 	defer s.FreeCountSketch()
 
+	// The sketch accumulates whatever delta it is fed: 1 per insertion makes it a
+	// frequency sketch, the sample value makes it a sum sketch. A single key at a
+	// width this large never collides, so both are exact.
 	const n = 5
 	const val = 2.0
+
+	freq, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer freq.FreeCountSketch()
+
 	for i := 0; i < n; i++ {
-		s.CMProcessing("apple", val)
+		s.CMProcessing("apple", val) // sum sketch
+		freq.CMProcessing("apple", 1)
 	}
 
-	if got := s.EstimateStringCount("apple"); got != n {
+	if got := freq.EstimateString("apple"); got != n {
 		t.Errorf("count(apple) = %v, want %v", got, float64(n))
 	}
-	if got := s.EstimateStringSum("apple"); got != n*val {
+	if got := s.EstimateString("apple"); got != n*val {
 		t.Errorf("sum(apple) = %v, want %v", got, n*val)
 	}
-	if got := s.EstimateStringSum2("apple"); got != n*val*val {
-		t.Errorf("sum2(apple) = %v, want %v", got, n*val*val)
-	}
-	if got := s.EstimateStringCount("never-inserted"); got != 0 {
-		t.Errorf("count(never-inserted) = %v, want 0", got)
+	if got := s.EstimateString("never-inserted"); got != 0 {
+		t.Errorf("estimate(never-inserted) = %v, want 0", got)
 	}
 }
 
@@ -86,7 +94,7 @@ func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 	}
 
 	for k, want := range truth {
-		if got := s.EstimateStringCount(k); got < want {
+		if got := s.EstimateString(k); got < want {
 			t.Errorf("count(%s) = %v underestimates true count %v", k, got, want)
 		}
 	}
@@ -102,7 +110,7 @@ func TestCountMinSketchPoolReuse(t *testing.T) {
 			t.Fatalf("iter %d: New: %v", iter, err)
 		}
 		s.CMProcessing("x", 1)
-		if got := s.EstimateStringCount("x"); got != 1 {
+		if got := s.EstimateString("x"); got != 1 {
 			t.Errorf("iter %d: count(x) = %v, want 1 (stale state from pool?)", iter, got)
 		}
 		if err := s.FreeCountSketch(); err != nil {

@@ -14,7 +14,6 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 
 	expandTestSetCounterRow(t, &s, 0, []float64{3, 5, 4, 9})
 	expandTestSetCounterRow(t, &s, 1, []float64{13, 17, 23, 29})
-	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 2)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -27,7 +26,6 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 	expandTestSetCounterFamily(t, &s, 0, 5, 10)
 	expandTestSetCounterFamily(t, &s, 1, 4, 31)
 	expandTestSetCounterFamily(t, &s, 1, 5, 37)
-	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 2)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -42,7 +40,6 @@ func TestCountMinSketchExpandMultipleExpansionsWithMutatedCounters(t *testing.T)
 	expandTestSetCounterFamily(t, &s, 1, 0, 41)
 	expandTestSetCounterFamily(t, &s, 1, 1, 43)
 	expandTestSetCounterFamily(t, &s, 1, 4, 47)
-	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 5)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -59,7 +56,6 @@ func TestCountMinSketchExpandCopiesCellsAppendedEarlierInSameCall(t *testing.T) 
 	defer func() { _ = s.FreeCountSketch() }()
 
 	expandTestSetCounterRow(t, &s, 0, []float64{3, 5})
-	testHelpersRefreshNorms(t, &s)
 
 	expandTestMustExpand(t, &s, 5)
 	expandTestAssertCounterRows(t, &s, [][]float64{
@@ -86,27 +82,17 @@ func expandTestSetCounterRow(t *testing.T, s *CountMinSketch, row int, vals []fl
 
 func expandTestSetCounterFamily(t *testing.T, s *CountMinSketch, row, col int, count float64) {
 	t.Helper()
-	testHelpersSetRegionCell(s, testHelpersCount, row, col, count)
-	testHelpersSetRegionCell(s, testHelpersSum, row, col, count*10)
-	testHelpersSetRegionCell(s, testHelpersSum2, row, col, count*100)
+	testHelpersSetCell(s, row, col, count)
 }
 
 func expandTestAssertCounterRows(t *testing.T, s *CountMinSketch, want [][]float64) {
 	t.Helper()
 
 	for r := range want {
-		if got := testHelpersReadRegionRow(s, testHelpersCount, r); !reflect.DeepEqual(got, want[r]) {
-			t.Fatalf("count row %d = %v, want %v", r, got, want[r])
-		}
-		if got, wantSum := testHelpersReadRegionRow(s, testHelpersSum, r), testHelpersScale(want[r], 10); !reflect.DeepEqual(got, wantSum) {
-			t.Fatalf("sum row %d = %v, want %v", r, got, wantSum)
-		}
-		if got, wantSum2 := testHelpersReadRegionRow(s, testHelpersSum2, r), testHelpersScale(want[r], 100); !reflect.DeepEqual(got, wantSum2) {
-			t.Fatalf("sum2 row %d = %v, want %v", r, got, wantSum2)
+		if got := testHelpersReadRow(s, r); !reflect.DeepEqual(got, want[r]) {
+			t.Fatalf("row %d = %v, want %v", r, got, want[r])
 		}
 	}
-
-	testHelpersAssertNorms(t, s, want)
 
 	wantBase, wantBits := indexLevel(s.col, s.global_min_col)
 	if s.index_base_size != wantBase || s.index_base_bits != wantBits {

@@ -79,7 +79,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 	for i := 0; i < 1000; i++ {
 		hot.CMProcessing("leak-me", 7)
 	}
-	if got := hot.EstimateStringCount("leak-me"); got < 1000 {
+	if got := hot.EstimateString("leak-me"); got < 1000 {
 		t.Fatalf("sanity: estimate %v < 1000 before free", got)
 	}
 	hot.FreeCountSketch()
@@ -90,7 +90,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.FreeCountSketch()
-	if got := fresh.EstimateStringCount("leak-me"); got != 0 {
-		t.Errorf("reused sketch leaked state: EstimateStringCount = %v, want 0", got)
+	if got := fresh.EstimateString("leak-me"); got != 0 {
+		t.Errorf("reused sketch leaked state: EstimateString = %v, want 0", got)
 	}
 }

@@ -137,7 +137,7 @@ func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
 	return (idx + 1) % len(s.cm)
 }
 
-func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value float64) {
+func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta float64) {
 	// Hash the key exactly once; derive the split and every row column from it.
 	h := s.cm[0].baseHash(key)
 	idx := s.splitFromHash(h)
@@ -149,13 +149,14 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	// both cm[idx] (where we insert) and cm[next] (which we probe for the unseen
 	// error) without rehashing.
 	s.cm[idx].positionFromBase(h, pos)
-	s.cm[idx].cmProcessingAtPositions(pos, value)
+	s.cm[idx].cmProcessingAtPositions(pos, delta)
 
 	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
-	// value mass at these positions: the self-measured unseen error, in value-mass
-	// units (+value per insertion) to match the eps*||a||_1 error envelope. For a
-	// pure count workload every value is 1, so this reduces to the collision count.
-	unseenError := s.cm[next].estimateSum(pos)
+	// mass at these positions: the self-measured unseen error. It is expressed in
+	// whatever unit this sketch accumulates, which is exactly the unit of the
+	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
+	// mass for a sum sketch.
+	unseenError := s.cm[next].estimate(pos)
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
@@ -167,29 +168,20 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	}
 }
 
-func (s SelfMendingCountMinSketch) EstimateStringCount(key string) float64 {
+// EstimateString returns key's estimate under whatever this sketch accumulates.
+func (s SelfMendingCountMinSketch) EstimateString(key string) float64 {
 	// Same single-hash path as insert: one base hash drives both split and columns.
 	h := s.cm[0].baseHash(key)
 	idx := s.splitFromHash(h)
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]
 	s.cm[idx].positionFromBase(h, pos)
-	return s.cm[idx].estimateCount(pos)
+	return s.cm[idx].estimate(pos)
 }
 
-func (s SelfMendingCountMinSketch) EstimateStringSum(key string) float64 {
+func (s SelfMendingCountMinSketch) EstimateStringWithUnseenError(key string) (estimate float64, avgUnseenError float64) {
 	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringSum(key)
-}
-
-func (s SelfMendingCountMinSketch) EstimateStringSum2(key string) float64 {
-	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringSum2(key)
-}
-
-func (s SelfMendingCountMinSketch) EstimateStringCountWithUnseenError(key string) (estimate float64, avgUnseenError float64) {
-	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringCount(key), s.AvgUnseenError(idx)
+	return s.cm[idx].EstimateString(key), s.AvgUnseenError(idx)
 }
 
 func (s SelfMendingCountMinSketch) validSketchIndex(sketchIndex int) bool {

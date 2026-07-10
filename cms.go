@@ -401,6 +401,20 @@ func (s CountMinSketch) EstimateString(key string) float64 {
 	return s.estimate(pos)
 }
 
+// addRowCells accumulates this sketch's cell for each row named by pos into
+// dst[r]. It is how a key is scored across several sketches without merging
+// them: see RangeEstimate.
+func (s CountMinSketch) addRowCells(pos []int, dst []float64) {
+	pages := s.pages
+	col := s.col
+	rowBase := 0
+	for r := 0; r < s.row; r++ {
+		ci := rowBase + pos[r]
+		dst[r] += pages[ci>>pageShift][ci&pageMask]
+		rowBase += col
+	}
+}
+
 // EstimateStringWithHashResults is EstimateString reusing already-derived
 // positions; it recomputes them only if pos is too short.
 func (s CountMinSketch) EstimateStringWithHashResults(key string, pos []int) float64 {

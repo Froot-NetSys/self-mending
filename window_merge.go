@@ -50,12 +50,16 @@ func (s *WindowedSeries) windowsOverlapping(mint, maxt int64) []*TumblingWindow 
 // sketch Merge is a stub. The merged sketch itself is delegated to Merge and
 // populated only when that succeeds. The bool is false when no window overlaps
 // the range.
-func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
+// rangeStats aggregates the exact per-window state of every window overlapping
+// [mint, maxt]: summed sample count, sample-weighted unseen error, the widest
+// width and the row count. None of it needs a merged sketch -- it is read
+// straight off the windows -- so a caller that only wants the range's stats need
+// not pay for (or free) one. The bool is false when no window overlaps.
+func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 	wins := s.windowsOverlapping(mint, maxt)
 	if len(wins) == 0 {
-		return MergedRange{}, false
+		return WindowStats{}, false
 	}
-
 	var (
 		samples      uint64
 		weightedAvg  float64 // sum(WeightedAvgUnseenError * samples)
@@ -63,9 +67,7 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 		maxCol, row  int
 		lastIndex    int64
 	)
-	sketches := make([]SelfMendingCountMinSketch, 0, len(wins))
 	for _, w := range wins {
-		sketches = append(sketches, w.cms)
 		samples += w.samples
 		if w.samples > 0 {
 			weightedAvg += w.cms.WeightedAvgUnseenError() * float64(w.samples)
@@ -77,26 +79,41 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 		row = w.cms.Row()
 		lastIndex = w.index
 	}
-
-	// Col/Row describe the merged sketch's effective shape. Width varies per
-	// window under adaptation; report the widest (the merged sketch is at least
-	// as wide), which is also what an epsilon = e/(col/2) bound should use.
-	stats := WindowStats{
-		Index:   lastIndex,
-		Col:     maxCol,
-		Row:     row,
-		Samples: samples,
-	}
+	// Col/Row describe the range's effective shape. Width varies per window under
+	// adaptation; report the widest (a merged sketch is at least as wide), which is
+	// also what an epsilon = e/(col/2) bound should use.
+	stats := WindowStats{Index: lastIndex, Col: maxCol, Row: row, Samples: samples}
 	if samples > 0 {
 		stats.WeightedAvgUnseenError = weightedAvg / float64(samples)
 		stats.WeightedAvgEWMAUnseenError = weightedEWMA / float64(samples)
 	}
+	return stats, true
+}
+
+// mergeRange merges every window of s overlapping [mint, maxt] into a single
+// MergedRange. The stats come from rangeStats and are exact; the merged sketch
+// itself is delegated to Merge and populated only when that succeeds. The bool is
+// false when no window overlaps the range.
+//
+// The caller owns MergedRange.Sketch and must free it. Callers that only want the
+// stats should use rangeStats, and callers that only want to score a few keys
+// over the range should use RangeEstimate -- neither builds a sketch.
+func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
+	stats, ok := s.rangeStats(mint, maxt)
+	if !ok {
+		return MergedRange{}, false
+	}
+	wins := s.windowsOverlapping(mint, maxt)
+	sketches := make([]SelfMendingCountMinSketch, 0, len(wins))
+	for _, w := range wins {
+		sketches = append(sketches, w.cms)
+	}
 
 	merged := MergedRange{Stats: stats, Windows: len(wins)}
 	// Combine the per-window sketches into one. On the (unexpected) error path we
-	// degrade gracefully — the exact per-window Stats above still stand — but we
-	// surface the error via MergeErr rather than swallowing it, so a real combine
-	// failure is not mistaken for "no sketch requested".
+	// degrade gracefully -- the exact Stats above still stand -- but we surface the
+	// error via MergeErr rather than swallowing it, so a real combine failure is
+	// not mistaken for "no sketch requested".
 	if sk, err := Merge(sketches); err == nil {
 		merged.Sketch = sk
 		merged.HasSketch = true
@@ -106,49 +123,78 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 	return merged, true
 }
 
-// topKMerged answers a heavy-hitters query over [mint, maxt] and also returns
-// the MergedRange it ranked on. It unions the tracked candidate keys from every
-// window overlapping the range (O(HeavyHitters) keys per window) and ranks them
-// by their estimate on the merged sketch covering the range, returning the k
-// highest (ties broken by key). Re-estimating on the merged sketch — rather than
-// summing per-window heap counts — gives the correct ranking across windows even
-// for a key that is a heavy hitter in only some of them. Returning the merged
-// range lets a caller that also needs range stats (sample count, unseen error)
-// reuse this single merge instead of merging twice. The bool is false when no
-// window overlaps the range, a contributing window has heavy-hitter tracking
-// disabled, or the merged sketch is unavailable.
-func (s *WindowedSeries) topKMerged(k int, mint, maxt int64) ([]KeyCount, MergedRange, bool) {
+// rangeEstimateBreakEven divides the two ways of scoring a range.
+//
+// Merging costs O(windows * row * col) whatever the number of keys; RangeEstimate
+// costs O(keys * windows * row) whatever the width. Measured break-even sits near
+// keys = 0.4*col, so scoring more keys than col/4 is left to the merge, which is
+// flat in the key count. The heavy-hitters case lands far below that: the same
+// keys dominate every window, so their union barely grows with the window count.
+func rangeEstimateBreakEven(maxCol int) int { return maxCol / 4 }
+
+// topK ranks the heavy-hitter candidates of [mint, maxt].
+//
+// It unions the tracked candidate keys from every overlapping window (O(cap) per
+// window) and scores each against the whole range. Scoring on the range -- rather
+// than summing per-window heap scores -- gives the correct ranking even for a key
+// that is a heavy hitter in only some windows.
+//
+// The bool is false when no window overlaps the range or a contributing window
+// does not track heavy hitters.
+func (s *WindowedSeries) topK(k int, mint, maxt int64) ([]KeyCount, bool) {
 	wins := s.windowsOverlapping(mint, maxt)
 	if len(wins) == 0 {
-		return nil, MergedRange{}, false
+		return nil, false
 	}
 	cand := make(map[string]struct{})
+	sketches := make([]SelfMendingCountMinSketch, 0, len(wins))
+	maxCol := 0
 	for _, w := range wins {
 		if w.hh == nil {
-			return nil, MergedRange{}, false // tracking disabled: caller must fall back
+			return nil, false // tracking disabled: caller must fall back
 		}
 		for _, key := range w.hh.Keys() {
 			cand[key] = struct{}{}
 		}
+		sketches = append(sketches, w.cms)
+		if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
+			maxCol = col
+		}
 	}
-	merged, ok := s.mergeRange(mint, maxt)
-	if !ok || !merged.HasSketch {
-		return nil, MergedRange{}, false
-	}
-	// cand may be empty (covered range, nothing observed yet): pairs is then empty
-	// and merged still carries the range stats.
+
 	pairs := make([]KeyCount, 0, len(cand))
-	for key := range cand {
-		pairs = append(pairs, KeyCount{Key: key, Count: merged.Sketch.EstimateString(key)})
+	if len(cand) > rangeEstimateBreakEven(maxCol) {
+		// Enough keys that one merged sketch is cheaper to build than to walk every
+		// window per key. Build it, score, and free it.
+		merged, err := Merge(sketches)
+		if err != nil {
+			return nil, false
+		}
+		for key := range cand {
+			pairs = append(pairs, KeyCount{Key: key, Count: merged.EstimateString(key)})
+		}
+		_ = merged.FreeCountSketch()
+	} else {
+		// cand may be empty (covered range, nothing observed yet): pairs is then empty.
+		for key := range cand {
+			pairs = append(pairs, KeyCount{Key: key, Count: RangeEstimate(key, sketches)})
+		}
 	}
-	return sortDescTopK(pairs, k), merged, true
+	return sortDescTopK(pairs, k), true
 }
 
-// topK is topKMerged without the merged range, for callers that only want the
-// ranking.
-func (s *WindowedSeries) topK(k int, mint, maxt int64) ([]KeyCount, bool) {
-	pairs, _, ok := s.topKMerged(k, mint, maxt)
-	return pairs, ok
+// topKWithStats is topK plus the range's exact stats, for a caller that needs
+// both. Neither builds a merged sketch on the heavy-hitters path.
+func (s *WindowedSeries) topKWithStats(k int, mint, maxt int64) ([]KeyCount, WindowStats, bool) {
+	pairs, ok := s.topK(k, mint, maxt)
+	if !ok {
+		return nil, WindowStats{}, false
+	}
+	stats, ok := s.rangeStats(mint, maxt)
+	if !ok {
+		return nil, WindowStats{}, false
+	}
+	return pairs, stats, true
 }
 
 // MergeRange merges the windows of seriesID overlapping [mint, maxt]. The bool
@@ -192,16 +238,29 @@ func (ps *SelfMendingSketches) TopK(lset labels.Labels, k int, mint, maxt int64)
 	return s.windows.topK(k, mint, maxt)
 }
 
-// TopKWithRange is TopK plus the MergedRange it ranked on, so a caller that also
-// needs the range's stats (sample count, unseen error, width) can reuse the same
-// merge instead of calling MergeRange separately. See TopK for the semantics and
-// the false conditions.
-func (ps *SelfMendingSketches) TopKWithRange(lset labels.Labels, k int, mint, maxt int64) ([]KeyCount, MergedRange, bool) {
+// TopKWithStats is TopK plus the range's exact stats (sample count, unseen error,
+// width), for a caller that needs both. Neither builds a merged sketch. See TopK
+// for the semantics and the false conditions.
+func (ps *SelfMendingSketches) TopKWithStats(lset labels.Labels, k int, mint, maxt int64) ([]KeyCount, WindowStats, bool) {
 	s := ps.series.getByHash(lset.Hash(), lset)
 	if s == nil || s.windows == nil {
-		return nil, MergedRange{}, false
+		return nil, WindowStats{}, false
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	return s.windows.topKMerged(k, mint, maxt)
+	return s.windows.topKWithStats(k, mint, maxt)
+}
+
+// RangeStats returns the exact stats of series lset over [mint, maxt] -- summed
+// samples, sample-weighted unseen error, widest width -- without building a
+// merged sketch. Callers that only need the stats should prefer this to
+// MergeRange, whose Sketch they would then have to free.
+func (ps *SelfMendingSketches) RangeStats(lset labels.Labels, mint, maxt int64) (WindowStats, bool) {
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return WindowStats{}, false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.windows.rangeStats(mint, maxt)
 }

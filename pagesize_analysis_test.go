@@ -19,10 +19,10 @@ const sliceHeaderBytes = 24 // a []float64 header (ptr,len,cap) in the [][]float
 
 // modelAlloc returns, for a (row,col) sub-sketch at the given page size, the
 // bytes of page payload, page-table headers, and the useful (minimum) cell bytes.
-// This mirrors NewCountMinSketch exactly: total = 3*row*col + 2*row cells,
+// This mirrors NewCountMinSketch exactly: total = row*col cells,
 // npages = ceil(total/pageSize).
 func modelAlloc(row, col, pageSize int) (pageBytes, tableBytes, usefulBytes int) {
-	total := 3*row*col + 2*row
+	total := row * col
 	npages := (total + pageSize - 1) / pageSize
 	return npages * pageSize * 8, npages * sliceHeaderBytes, total * 8
 }

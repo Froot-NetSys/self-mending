@@ -195,7 +195,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		plain.CMProcessing(key, 1)
 		sm.SelfMendingCMProcessing(key, 1)
 
-		actualOver := sm.EstimateStringCount(key) - float64(truth[k])
+		actualOver := sm.EstimateString(key) - float64(truth[k])
 		if actualOver < 0 {
 			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
 		}
@@ -219,8 +219,8 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	// Accuracy over all observed keys, then over heavy hitters only.
 	for _, minCount := range []uint64{0, 100} {
-		smRep := evalError(t, sm.EstimateStringCount, keys, truth, minCount)
-		plRep := evalError(t, plain.EstimateStringCount, keys, truth, minCount)
+		smRep := evalError(t, sm.EstimateString, keys, truth, minCount)
+		plRep := evalError(t, plain.EstimateString, keys, truth, minCount)
 
 		label := "all keys"
 		if minCount > 0 {

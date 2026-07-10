@@ -76,7 +76,7 @@ func BenchmarkCMSEstimate(b *testing.B) {
 	b.ResetTimer()
 	var sink float64
 	for i := 0; i < b.N; i++ {
-		sink += s.EstimateStringCount(keys[i%len(keys)])
+		sink += s.EstimateString(keys[i%len(keys)])
 	}
 	benchSink = sink
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "estimates/sec")
@@ -130,7 +130,7 @@ func BenchmarkSelfMendingEstimate(b *testing.B) {
 	b.ResetTimer()
 	var sink float64
 	for i := 0; i < b.N; i++ {
-		sink += s.EstimateStringCount(keys[i%len(keys)])
+		sink += s.EstimateString(keys[i%len(keys)])
 	}
 	benchSink = sink
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "estimates/sec")
@@ -190,8 +190,8 @@ func TestCMSMemoryFootprint(t *testing.T) {
 		return func() { s.FreeCountSketch() }
 	})
 
-	// count + sum + sum2 are each a row x col matrix of float64.
-	theoretical := int64(3 * CM_ROW_NO * CM_COL_NO * 8)
+	// One row x col matrix of float64.
+	theoretical := int64(CM_ROW_NO * CM_COL_NO * 8)
 	t.Logf("CMS per-sketch heap ~%d bytes (%.1f KiB); theoretical matrices=%d bytes; row=%d col=%d",
 		per, float64(per)/1024, theoretical, CM_ROW_NO, CM_COL_NO)
 
@@ -212,7 +212,7 @@ func TestSelfMendingMemoryFootprint(t *testing.T) {
 
 	// Two sub-sketches of col/2 columns each => the same total width (and so
 	// roughly the same matrix memory) as one CM_COL_NO-wide CMS.
-	theoretical := int64(3 * CM_ROW_NO * CM_COL_NO * 8)
+	theoretical := int64(CM_ROW_NO * CM_COL_NO * 8)
 	t.Logf("self-mending per-sketch heap ~%d bytes (%.1f KiB); theoretical matrices=%d bytes; row=%d col=%d (2 x %d)",
 		per, float64(per)/1024, theoretical, CM_ROW_NO, CM_COL_NO, CM_COL_NO/2)
 

@@ -59,7 +59,7 @@ func TestSelfMendingBasicCount(t *testing.T) {
 		s.SelfMendingCMProcessing("hello", 1)
 	}
 
-	if got := s.EstimateStringCount("hello"); got < n {
+	if got := s.EstimateString("hello"); got < n {
 		t.Errorf("count(hello) = %v, want >= %d", got, n)
 	}
 	// Every processed item records exactly one unseen-error sample on the
@@ -137,10 +137,10 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 		s.SelfMendingCMProcessing(a, 1)
 	}
 
-	if got := s.EstimateStringCount(a); got != 2 {
+	if got := s.EstimateString(a); got != 2 {
 		t.Errorf("count(a) = %v, want 2", got)
 	}
-	if got := s.EstimateStringCount(b); got != 3 {
+	if got := s.EstimateString(b); got != 3 {
 		t.Errorf("count(b) = %v, want 3", got)
 	}
 	// b's inserts measured the unseen error on cms1, which was empty -> 0.

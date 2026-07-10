@@ -317,10 +317,11 @@ func (ps *SelfMendingSketches) LookUp(lset labels.Labels, mint, maxt int64) bool
 	return s.windows.covers(mint, maxt)
 }
 
-// EstimateCountAt returns the self-mending sketch's count estimate for key in
-// the window of series lset that contains timestamp t. The bool is false if the
-// series is unknown or no retained window covers t.
-func (ps *SelfMendingSketches) EstimateCountAt(lset labels.Labels, key string, t int64) (float64, bool) {
+// EstimateAt returns the self-mending sketch's estimate for key in the window of
+// series lset that contains timestamp t, under whatever the series' WeightFunc
+// accumulates. The bool is false if the series is unknown or no retained window
+// covers t.
+func (ps *SelfMendingSketches) EstimateAt(lset labels.Labels, key string, t int64) (float64, bool) {
 	s := ps.series.getByHash(lset.Hash(), lset)
 	if s == nil || s.windows == nil {
 		return 0, false
@@ -331,7 +332,7 @@ func (ps *SelfMendingSketches) EstimateCountAt(lset labels.Labels, key string, t
 	if w == nil {
 		return 0, false
 	}
-	return w.EstimateCount(key), true
+	return w.Estimate(key), true
 }
 
 // WindowStatsAt returns the self-error stats of the window of series lset that

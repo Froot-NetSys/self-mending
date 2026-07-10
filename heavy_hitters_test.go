@@ -31,26 +31,26 @@ func keysOf(pairs []KeyCount) []string {
 }
 
 func TestTopKHeapKeepsHighestAndReadmits(t *testing.T) {
-	h := newTopKHeap(3)
-	h.offer("a", 5)
-	h.offer("b", 3)
-	h.offer("c", 1)
+	h := NewTopKHeap(3)
+	h.Offer("a", 5)
+	h.Offer("b", 3)
+	h.Offer("c", 1)
 	// Full at capacity 3; d=2 beats the current min (c=1), so c is evicted.
-	h.offer("d", 2)
-	if got := keysOf(sortDescTopK(h.snapshot(), -1)); !equalStrings(got, []string{"a", "b", "d"}) {
+	h.Offer("d", 2)
+	if got := keysOf(sortDescTopK(h.Snapshot(), -1)); !equalStrings(got, []string{"a", "b", "d"}) {
 		t.Fatalf("after admitting d: keys = %v, want [a b d]", got)
 	}
 
 	// c recurs with a much larger (global) estimate and is re-admitted, evicting
 	// the new min (d=2). Re-admission uses the sketch estimate, not a fresh count.
-	h.offer("c", 10)
-	if got := keysOf(sortDescTopK(h.snapshot(), -1)); !equalStrings(got, []string{"c", "a", "b"}) {
+	h.Offer("c", 10)
+	if got := keysOf(sortDescTopK(h.Snapshot(), -1)); !equalStrings(got, []string{"c", "a", "b"}) {
 		t.Fatalf("after re-admitting c: keys = %v, want [c a b]", got)
 	}
 
 	// Updating a tracked key in place must reheapify.
-	h.offer("b", 100)
-	top1 := sortDescTopK(h.snapshot(), 1)
+	h.Offer("b", 100)
+	top1 := sortDescTopK(h.Snapshot(), 1)
 	if len(top1) != 1 || top1[0].Key != "b" || top1[0].Count != 100 {
 		t.Fatalf("after updating b: top1 = %v, want b=100", top1)
 	}
@@ -90,7 +90,7 @@ func TestSelfMendingTopKRangeMatchesExact(t *testing.T) {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         512,
 		GlobalMinCMSCol: 16,
@@ -137,7 +137,7 @@ func TestTopKWithRangeReusesMerge(t *testing.T) {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         512,
 		GlobalMinCMSCol: 16,
@@ -201,7 +201,7 @@ func TestTopKDisabledByDefault(t *testing.T) {
 	}
 
 	cfg2 := TumblingConfig{
-		WindowSize: 100, Row: 4, Seed1: testSeeds(4), SplitSeed: 0x1234,
+		WindowSize: 100, Row: 4, Seed: testSeed, SplitSeed: 0x1234,
 		InitCol: 64, GlobalMinCMSCol: 16, Retain: 3, // HeavyHitters == 0
 	}
 	ps, err := NewSelfMendingSketches(cfg2)

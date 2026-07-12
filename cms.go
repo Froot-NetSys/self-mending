@@ -425,3 +425,36 @@ func (s CountMinSketch) EstimateStringWithHashResults(key string, pos []int) flo
 	}
 	return s.estimate(pos)
 }
+func (s CountMinSketch) virtualExpandedColumnSources(targetCol int) ([]int, error) {
+	if s.col <= 0 || s.global_min_col <= 0 {
+		return nil, errors.New("self_mending: cannot virtually expand uninitialized CountMinSketch")
+	}
+	if targetCol < s.col {
+		return nil, errors.New("self_mending: virtual expansion target col is smaller than source col")
+	}
+
+	srcForDst := make([]int, targetCol)
+
+	for col := 0; col < s.col; col++ {
+		srcForDst[col] = col
+	}
+
+	baseSize := s.index_base_size
+	if baseSize == 0 {
+		baseSize, _ = indexLevel(s.col, s.global_min_col)
+	}
+
+	srcCol := s.col - baseSize
+
+	for dstCol := s.col; dstCol < targetCol; dstCol++ {
+		srcForDst[dstCol] = srcForDst[srcCol]
+
+		srcCol++
+		if srcCol == baseSize {
+			baseSize *= 2
+			srcCol = 0
+		}
+	}
+
+	return srcForDst, nil
+}

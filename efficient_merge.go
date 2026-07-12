@@ -41,6 +41,7 @@ func mergeCountMinSketches(a *CountMinSketch, b CountMinSketch) error {
 		}
 	}
 
+	// todo - dont know if necessary
 	recomputeCountMinSketchNorms(a)
 
 	if b.min_time < a.min_time {

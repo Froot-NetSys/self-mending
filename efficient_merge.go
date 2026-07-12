@@ -1,6 +1,9 @@
 package self_mending
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
 
 func mergeCountMinSketches(a *CountMinSketch, b CountMinSketch) error {
 	if a == nil {
@@ -77,6 +80,43 @@ func mergeSelfMendingCountMinSketches(
 	}
 
 	return nil
+}
+
+func EfficientMerge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
+	if len(sketches) == 0 {
+		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
+	}
+
+	widest := sketches[0]
+	for _, s := range sketches[1:] {
+		if s.SubSketchCol() > widest.SubSketchCol() {
+			widest = s
+		}
+	}
+
+	merged, err := newEmptySelfMendingCountMinSketchLike(widest)
+	if err != nil {
+		return SelfMendingCountMinSketch{}, err
+	}
+
+	// The accumulator starts empty; seed its per-sub-sketch time bounds with
+	// sentinels so the min/max reconciliation in the combine below takes the
+	// first input's real bounds. Left at the zero value, min_time == 0 would
+	// wrongly win the min against any positive timestamp, pinning the merged
+	// range's start to the epoch.
+	for i := range merged.cm {
+		merged.cm[i].min_time = math.MaxInt64
+		merged.cm[i].max_time = math.MinInt64
+	}
+
+	for _, s := range sketches {
+		if err := mergeSelfMendingCountMinSketches(&merged, s); err != nil {
+			_ = merged.FreeCountSketch()
+			return SelfMendingCountMinSketch{}, err
+		}
+	}
+
+	return merged, nil
 }
 
 func validateMergeableSelfMendingSketchesIgnoringCol(a, b SelfMendingCountMinSketch) error {

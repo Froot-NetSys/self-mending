@@ -17,7 +17,7 @@ func indexConfig() TumblingConfig {
 		WindowSize: 100000,
 		Origin:     0,
 		Row:        4,
-		Seed1:      testSeeds(4),
+		Seed:       testSeed,
 		SplitSeed:  0x1234,
 		InitCol:    64,
 		Retain:     4,
@@ -145,16 +145,16 @@ func TestEstimateCountAt(t *testing.T) {
 		}
 	}
 
-	got, ok := ps.EstimateCountAt(lset, key, 5)
+	got, ok := ps.EstimateAt(lset, key, 5)
 	if !ok {
-		t.Fatalf("EstimateCountAt: series/window not found")
+		t.Fatalf("EstimateAt: series/window not found")
 	}
 	if got < want {
-		t.Fatalf("EstimateCountAt = %v, want >= %d (CMS must not undercount)", got, want)
+		t.Fatalf("EstimateAt = %v, want >= %d (CMS must not undercount)", got, want)
 	}
 
-	if _, ok := ps.EstimateCountAt(labels.FromStrings("fake_metric", "absent"), key, 5); ok {
-		t.Fatalf("EstimateCountAt on unknown series should be (_, false)")
+	if _, ok := ps.EstimateAt(labels.FromStrings("fake_metric", "absent"), key, 5); ok {
+		t.Fatalf("EstimateAt on unknown series should be (_, false)")
 	}
 }
 

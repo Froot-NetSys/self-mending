@@ -7,23 +7,34 @@ import (
 	"github.com/cespare/xxhash/v2"
 )
 
-// CountMinSketch is a count/sum/sum2 Count-Min Sketch whose cells are stored in
-// a flat, page-backed array (see utils.go) so that the backing memory can be
+// CountMinSketch is a Count-Min Sketch over ONE accumulator, whose cells are
+// stored in a flat, page-backed array (see utils.go) so the backing memory can be
 // recycled across windows of different widths via a single global page pool.
 //
 // The logical layout of the flat cell space (n = row*col) is:
 //
-//	[0,    n)        count[r][c]   at  r*col + c
-//	[n,   2n)        sum[r][c]     at  n  + r*col + c
-//	[2n,  3n)        sum2[r][c]    at  2n + r*col + c
-//	[3n,  3n+row)    l1[r]         at  3n + r
-//	[3n+row, 3n+2row) l2[r]        at  3n + row + r
+//	[0, n)   data[r][c]   at  r*col + c
 //
 // Cell i is physically pages[i>>pageShift][i&pageMask].
+//
+// # One accumulator, not three
+//
+// CMProcessing(key, delta) adds delta to key's cell in every row. What that means
+// is the caller's choice, because a count is nothing but a sum of ones:
+//
+//	delta = 1      -> data holds insertion counts   (frequency sketch)
+//	delta = value  -> data holds inserted value mass (sum sketch)
+//
+// A caller that needs both keeps two sketches. That is strictly better than one
+// sketch with parallel count/sum regions: same total memory, but each sketch then
+// adapts its width to its own error target — and the two targets differ by orders
+// of magnitude, since a frequency sketch's ||a||_1 is the sample count while a sum
+// sketch's is the value mass. It also lets a caller that needs only one pay for
+// only one.
 type CountMinSketch struct {
 	row   int
 	col   int
-	n     int         // row*col, the stride between the count/sum/sum2 regions
+	n     int         // row*col, the number of cells
 	seed  uint64      // hash seed, folded into the base hash so different sketches can use independent column families
 	pages [][]float64 // page table; each page is pageSizeFloats long
 
@@ -55,13 +66,6 @@ type CountMinSketch struct {
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
 // avalanche the seed into the base hash.
 const goldenRatio64 = 0x9E3779B97F4A7C15
-
-// at reads the cell at logical index i. Used by the cold cm_l1 / cm_l2 paths;
-// the hot insert/estimate paths index s.pages inline to avoid copying the value
-// receiver per cell.
-func (s CountMinSketch) at(i int) float64 {
-	return s.pages[i>>pageShift][i&pageMask]
-}
 
 // indexLevel finds the power-of-two global_min_col segment prefix used for indexing.
 func indexLevel(col, global_min_col int) (base_size int, base_bits uint) {
@@ -105,7 +109,11 @@ func (s CountMinSketch) columnFromHash(h uint64) int {
 }
 
 // Notice! global_min_cms_col should be identical for all CMS in the same data source!
-func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s CountMinSketch, err error) {
+//
+// seed is the single 64-bit hash seed. Per-row independence comes from the
+// per-row mixing constants in rowMul (see positionFromBase), not from the seed,
+// so one seed is all the sketch needs regardless of row count.
+func NewCountMinSketch(row, col int, seed uint64, global_min_cms_col int) (s CountMinSketch, err error) {
 	if row <= 0 || col <= 0 {
 		return CountMinSketch{}, errors.New("CountMinSketch New: values of row and col should be positive.")
 	}
@@ -133,21 +141,8 @@ func NewCountMinSketch(row, col int, seed1 []uint32, global_min_cms_col int) (s 
 
 	index_base_size, index_base_bits := indexLevel(col, global_min_col)
 
-	if len(seed1) < row {
-		return CountMinSketch{}, errors.New("CountMinSketch New: not enough row hash seeds")
-	}
-
-	// Double hashing needs a single 64-bit seed, not one per row. Fold the first
-	// one or two input seeds into it so callers that pass distinct seed sets still
-	// get distinct column families (and existing call sites keep working).
-	seed := uint64(seed1[0])
-	if len(seed1) > 1 {
-		seed |= uint64(seed1[1]) << 32
-	}
-
 	n := row * col
-	total := 3*n + 2*row // count + sum + sum2 regions, plus l1 and l2 vectors
-	npages := (total + pageSizeFloats - 1) >> pageShift
+	npages := (n + pageSizeFloats - 1) >> pageShift
 
 	// Acquire and zero the pages. Pages come back from the pool dirty, so each
 	// must be cleared to give the fresh sketch empty counters.
@@ -241,53 +236,36 @@ func (s CountMinSketch) position(key string, pos []int) {
 	s.positionFromBase(s.baseHash(key), pos)
 }
 
-func (s CountMinSketch) cmProcessingAtPositions(pos []int, value float64) {
-	// Hoist the page table and region offsets into locals and index the pages
-	// directly: going through the at/add helpers would copy the value receiver
-	// on every cell and tank insert throughput.
+// cmProcessingAtPositions adds delta to the cell of each row named by pos.
+func (s CountMinSketch) cmProcessingAtPositions(pos []int, delta float64) {
+	// Hoist the page table into a local and index the pages directly: going
+	// through an at/add helper would copy the value receiver on every cell and
+	// tank insert throughput.
 	pages := s.pages
 	col := s.col
-	sumOff := s.n
-	sum2Off := 2 * s.n
-	l1Off := 3 * s.n
-	l2Off := 3*s.n + s.row
-	value2 := value * value
 	rowBase := 0
 	for r := 0; r < s.row; r++ {
-		ci := rowBase + pos[r] // count cell index
-
-		// count[r][c]++ — read the old value for the l2 delta.
-		p := pages[ci>>pageShift]
-		off := ci & pageMask
-		cur := p[off]
-		p[off] = cur + 1
-
-		si := sumOff + ci
-		pages[si>>pageShift][si&pageMask] += value
-		s2i := sum2Off + ci
-		pages[s2i>>pageShift][s2i&pageMask] += value2
-		l2i := l2Off + r
-		pages[l2i>>pageShift][l2i&pageMask] += (cur+1)*(cur+1) - cur*cur
-		l1i := l1Off + r
-		pages[l1i>>pageShift][l1i&pageMask] += 1
-
+		ci := rowBase + pos[r]
+		pages[ci>>pageShift][ci&pageMask] += delta
 		rowBase += col
 	}
 }
 
-func (s CountMinSketch) CMProcessing(key string, value float64) {
+// CMProcessing adds delta to key's cell in every row. Pass 1 for a frequency
+// sketch, the sample's value for a sum sketch.
+func (s CountMinSketch) CMProcessing(key string, delta float64) {
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]
 	s.position(key, pos)
 
-	s.cmProcessingAtPositions(pos, value)
+	s.cmProcessingAtPositions(pos, delta)
 }
 
-func (s CountMinSketch) CMProcessingWithHashResults(key string, value float64) []int {
+func (s CountMinSketch) CMProcessingWithHashResults(key string, delta float64) []int {
 	pos := make([]int, s.row)
 	s.position(key, pos)
 
-	s.cmProcessingAtPositions(pos, value)
+	s.cmProcessingAtPositions(pos, delta)
 
 	return pos
 }
@@ -307,7 +285,6 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 
 	oldCol := s.col
 	newCol := oldCol + additionalSize
-	oldN := s.n
 	newN := s.row * newCol
 
 	copySrc := make([]int, additionalSize)
@@ -325,8 +302,7 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 		}
 	}
 
-	total := 3*newN + 2*s.row
-	npages := (total + pageSizeFloats - 1) >> pageShift
+	npages := (newN + pageSizeFloats - 1) >> pageShift
 
 	newPages := pageTablePool.Get()[:0]
 	for i := 0; i < npages; i++ {
@@ -344,41 +320,19 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 		pages[i>>pageShift][i&pageMask] = v
 	}
 
-	oldRegionOff := [3]int{0, oldN, 2 * oldN}
-	newRegionOff := [3]int{0, newN, 2 * newN}
-
-	for region := 0; region < 3; region++ {
-		for r := 0; r < s.row; r++ {
-			oldBase := oldRegionOff[region] + r*oldCol
-			newBase := newRegionOff[region] + r*newCol
-
-			for c := 0; c < oldCol; c++ {
-				set(newPages, newBase+c, at(oldPages, oldBase+c))
-			}
-
-			for i, src := range copySrc {
-				dst := oldCol + i
-				set(newPages, newBase+dst, at(newPages, newBase+src))
-			}
-		}
-	}
-
-	l1Off := 3 * newN
-	l2Off := l1Off + s.row
-
 	for r := 0; r < s.row; r++ {
-		rowBase := r * newCol
+		oldBase := r * oldCol
+		newBase := r * newCol
 
-		var l1 float64
-		var l2 float64
-		for c := 0; c < newCol; c++ {
-			v := at(newPages, rowBase+c)
-			l1 += v
-			l2 += v * v
+		for c := 0; c < oldCol; c++ {
+			set(newPages, newBase+c, at(oldPages, oldBase+c))
 		}
 
-		set(newPages, l1Off+r, l1)
-		set(newPages, l2Off+r, l2)
+		// A widened column inherits its parent's cell verbatim, so a key's cell
+		// value is unchanged by expansion. Merge relies on this.
+		for i, src := range copySrc {
+			set(newPages, newBase+oldCol+i, at(newPages, newBase+src))
+		}
 	}
 
 	for i := range oldPages {
@@ -395,37 +349,17 @@ func (s *CountMinSketch) Expand(additionalSize int) error {
 	return nil
 }
 
-// seedSliceFromFolded reconstructs a seed slice from the folded 64-bit seed used
-// internally by a CountMinSketch. NewCountMinSketch folds only seed1[0] and
-// seed1[1] into the 64-bit seed, but it also requires len(seed1) >= row. Callers
-// that rebuild a sketch from an existing one (Clone, Merge) only have the folded
-// seed, so pad the slice out to row entries; the padding is never read.
-func seedSliceFromFolded(seed uint64, row int) []uint32 {
-	if row < 2 {
-		row = 2
-	}
-	seed1 := make([]uint32, row)
-	seed1[0] = uint32(seed)
-	seed1[1] = uint32(seed >> 32)
-	return seed1
-}
-
 func (s CountMinSketch) Clone() (CountMinSketch, error) {
 	if s.row <= 0 || s.col <= 0 || s.global_min_col <= 0 {
 		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
 	}
 
-	// The whole seed is folded into the 64-bit s.seed, so only the first two
-	// uint32s carry information; the rest exist solely to satisfy the
-	// constructor's len(seed1) >= row check for sketches with row > 2.
-	seed1 := seedSliceFromFolded(s.seed, s.row)
-	clone, err := NewCountMinSketch(s.row, s.col, seed1, s.global_min_col)
+	clone, err := NewCountMinSketch(s.row, s.col, s.seed, s.global_min_col)
 	if err != nil {
 		return CountMinSketch{}, err
 	}
 
-	total := 3*s.n + 2*s.row
-	for i := 0; i < total; i++ {
+	for i := 0; i < s.n; i++ {
 		clone.pages[i>>pageShift][i&pageMask] =
 			s.pages[i>>pageShift][i&pageMask]
 	}
@@ -436,167 +370,58 @@ func (s CountMinSketch) Clone() (CountMinSketch, error) {
 	return clone, nil
 }
 
-func (s CountMinSketch) virtualExpandedColumnSources(targetCol int) ([]int, error) {
-	if s.col <= 0 || s.global_min_col <= 0 {
-		return nil, errors.New("self_mending: cannot virtually expand uninitialized CountMinSketch")
-	}
-	if targetCol < s.col {
-		return nil, errors.New("self_mending: virtual expansion target col is smaller than source col")
-	}
-
-	srcForDst := make([]int, targetCol)
-
-	for col := 0; col < s.col; col++ {
-		srcForDst[col] = col
-	}
-
-	baseSize := s.index_base_size
-	if baseSize == 0 {
-		baseSize, _ = indexLevel(s.col, s.global_min_col)
-	}
-
-	srcCol := s.col - baseSize
-
-	for dstCol := s.col; dstCol < targetCol; dstCol++ {
-		srcForDst[dstCol] = srcForDst[srcCol]
-
-		srcCol++
-		if srcCol == baseSize {
-			baseSize *= 2
-			srcCol = 0
+// estimate returns key's Count-Min estimate at precomputed positions: the cell
+// with the smallest magnitude across rows, returned with its sign. For the
+// non-negative deltas the one-sided error bound assumes, that is the classic
+// min estimator; taking the magnitude keeps it well-defined when a caller inserts
+// negative values (where no one-sided bound holds anyway).
+func (s CountMinSketch) estimate(pos []int) float64 {
+	pages := s.pages
+	col := s.col
+	var res float64 = math.MaxFloat64
+	bestIdx := 0
+	rowBase := 0
+	for r := 0; r < s.row; r++ {
+		idx := rowBase + pos[r]
+		if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
+			res = a
+			bestIdx = idx
 		}
+		rowBase += col
 	}
-
-	return srcForDst, nil
+	return pages[bestIdx>>pageShift][bestIdx&pageMask]
 }
 
-func (s CountMinSketch) EstimateStringCount(key string) float64 {
+// EstimateString returns key's estimate: a count if the sketch was fed deltas of
+// 1, a value sum if it was fed sample values.
+func (s CountMinSketch) EstimateString(key string) float64 {
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]
 	s.position(key, pos)
-	return s.estimateCount(pos)
+	return s.estimate(pos)
 }
 
-func (s CountMinSketch) EstimateStringCountWithHashResults(key string, pos []int) float64 {
+// addRowCells accumulates this sketch's cell for each row named by pos into
+// dst[r]. It is how a key is scored across several sketches without merging
+// them: see RangeEstimate.
+func (s CountMinSketch) addRowCells(pos []int, dst []float64) {
+	pages := s.pages
+	col := s.col
+	rowBase := 0
+	for r := 0; r < s.row; r++ {
+		ci := rowBase + pos[r]
+		dst[r] += pages[ci>>pageShift][ci&pageMask]
+		rowBase += col
+	}
+}
+
+// EstimateStringWithHashResults is EstimateString reusing already-derived
+// positions; it recomputes them only if pos is too short.
+func (s CountMinSketch) EstimateStringWithHashResults(key string, pos []int) float64 {
 	if len(pos) < s.row {
 		var posBuf [CM_ROW_NO]int
 		pos = posBuf[:s.row]
 		s.position(key, pos)
 	}
-	return s.estimateCount(pos)
-}
-
-// estimateCount returns the min count cell across rows for the given per-row
-// column positions, indexing the pages directly to avoid per-cell receiver copies.
-func (s CountMinSketch) estimateCount(pos []int) float64 {
-	pages := s.pages
-	col := s.col
-	var res float64 = math.MaxFloat64
-	rowBase := 0
-	for r := 0; r < s.row; r++ {
-		ci := rowBase + pos[r]
-		if v := pages[ci>>pageShift][ci&pageMask]; v < res {
-			res = v
-		}
-		rowBase += col
-	}
-	return res
-}
-
-// estimateSum is the value-mass analog of estimateCount at precomputed
-// positions: it reads the sum region (offset sumOff) instead of the count
-// region, returning the cell with the smallest magnitude across rows (the
-// classic Count-Min min estimator over inserted value mass). It mirrors
-// EstimateStringSum but reuses positions already derived from the base hash.
-func (s CountMinSketch) estimateSum(pos []int) float64 {
-	pages := s.pages
-	col := s.col
-	sumOff := s.n
-	var res float64 = math.MaxFloat64
-	bestIdx := sumOff // index of the sum cell with the smallest magnitude
-	rowBase := 0
-	for r := 0; r < s.row; r++ {
-		idx := sumOff + rowBase + pos[r]
-		if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
-			res = a
-			bestIdx = idx
-		}
-		rowBase += col
-	}
-	return pages[bestIdx>>pageShift][bestIdx&pageMask]
-}
-
-func (s CountMinSketch) EstimateStringSum(key string) float64 {
-	var posBuf [CM_ROW_NO]int
-	pos := posBuf[:s.row]
-	s.position(key, pos)
-
-	pages := s.pages
-	col := s.col
-	sumOff := s.n
-	var res float64 = math.MaxFloat64
-	bestIdx := sumOff // index of the sum cell with the smallest magnitude
-	rowBase := 0
-	for r := 0; r < s.row; r++ {
-		idx := sumOff + rowBase + pos[r]
-		if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
-			res = a
-			bestIdx = idx
-		}
-		rowBase += col
-	}
-	return pages[bestIdx>>pageShift][bestIdx&pageMask]
-}
-
-func (s CountMinSketch) EstimateStringSum2(key string) float64 {
-	var posBuf [CM_ROW_NO]int
-	pos := posBuf[:s.row]
-	s.position(key, pos)
-
-	pages := s.pages
-	col := s.col
-	sum2Off := 2 * s.n
-	var res float64 = math.MaxFloat64
-	rowBase := 0
-	for r := 0; r < s.row; r++ {
-		idx := sum2Off + rowBase + pos[r]
-		if v := pages[idx>>pageShift][idx&pageMask]; v < res {
-			res = v
-		}
-		rowBase += col
-	}
-	return res
-}
-
-func (s CountMinSketch) cm_l1() float64 {
-	var res float64 = math.MaxFloat64
-	base := 0
-	for i := 0; i < s.row; i++ {
-		var tmp_sum float64
-		for j := 0; j < s.col; j++ {
-			tmp_sum += s.at(base + j)
-		}
-		if res > tmp_sum {
-			res = tmp_sum
-		}
-		base += s.col
-	}
-	return res
-}
-
-func (s CountMinSketch) cm_l2() float64 {
-	var res float64 = math.MaxFloat64
-	base := 0
-	for i := 0; i < s.row; i++ {
-		var tmp_sq_sum float64
-		for j := 0; j < s.col; j++ {
-			v := s.at(base + j)
-			tmp_sq_sum += v * v
-		}
-		if res > tmp_sq_sum {
-			res = tmp_sq_sum
-		}
-		base += s.col
-	}
-	return math.Sqrt(res)
+	return s.estimate(pos)
 }

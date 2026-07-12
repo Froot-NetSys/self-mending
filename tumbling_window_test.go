@@ -11,7 +11,7 @@ func baseConfig() TumblingConfig {
 		WindowSize:      100,
 		Origin:          0,
 		Row:             4,
-		Seed1:           testSeeds(4),
+		Seed:            testSeed,
 		SplitSeed:       0x1234,
 		InitCol:         64,
 		Retain:          3,
@@ -35,7 +35,6 @@ func TestConfigValidation(t *testing.T) {
 	}{
 		{"zero window", func(c *TumblingConfig) { c.WindowSize = 0 }},
 		{"zero row", func(c *TumblingConfig) { c.Row = 0 }},
-		{"too few seeds", func(c *TumblingConfig) { c.Seed1 = []uint32{1} }},
 		{"zero initcol", func(c *TumblingConfig) { c.InitCol = 0 }},
 	}
 	for _, tc := range cases {
@@ -78,8 +77,8 @@ func TestRoutingByTimestamp(t *testing.T) {
 		t.Fatalf("samples = %d, want 3", w.Samples())
 	}
 	key := strconv.FormatFloat(5, 'g', -1, 64)
-	if got := w.EstimateCount(key); got != 3 {
-		t.Fatalf("EstimateCount = %v, want 3", got)
+	if got := w.Estimate(key); got != 3 {
+		t.Fatalf("Estimate = %v, want 3", got)
 	}
 }
 
@@ -104,12 +103,12 @@ func TestWindowAdvanceAndQueryHistory(t *testing.T) {
 	}
 
 	// Closed window 0 must still be queryable by a timestamp inside it.
-	got, ok := m.EstimateCountAt("s", key, 25)
+	got, ok := m.EstimateAt("s", key, 25)
 	if !ok || got != 2 {
 		t.Fatalf("historical count at t=25 = %v ok=%v, want 2", got, ok)
 	}
 	// Window 1 was never opened (gap); a timestamp there has no window.
-	if _, ok := m.EstimateCountAt("s", key, 150); ok {
+	if _, ok := m.EstimateAt("s", key, 150); ok {
 		t.Fatalf("expected no window for skipped index 1")
 	}
 }
@@ -178,8 +177,8 @@ func TestKeyFuncCustom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, _ := m.EstimateCount("s", "K"); got != 5 {
-		t.Fatalf("EstimateCount(K) = %v, want 5", got)
+	if got, _ := m.Estimate("s", "K"); got != 5 {
+		t.Fatalf("Estimate(K) = %v, want 5", got)
 	}
 }
 
@@ -310,10 +309,10 @@ func TestMultipleSeriesIsolated(t *testing.T) {
 	if err := m.Insert("b", 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := m.EstimateCount("a", ka); got != 3 {
+	if got, _ := m.Estimate("a", ka); got != 3 {
 		t.Fatalf("series a count = %v, want 3", got)
 	}
-	if got, _ := m.EstimateCount("b", ka); got != 1 {
+	if got, _ := m.Estimate("b", ka); got != 1 {
 		t.Fatalf("series b count = %v, want 1", got)
 	}
 }

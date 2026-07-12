@@ -2,6 +2,7 @@ package self_mending
 
 import (
 	"errors"
+	"math"
 )
 
 const (
@@ -26,17 +27,17 @@ type SelfMendingCountMinSketch struct {
 func NewSelfMeasuringCountMinSketch(
 	row int,
 	col int,
-	seed1 []uint32,
+	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
-	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed1, splitSeed, global_min_cms_col)
+	return NewSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed, splitSeed, global_min_cms_col)
 }
 
 func NewSelfMeasuringCountMinSketchWithSubSketches(
 	row int,
 	col int,
 	numSubSketches int,
-	seed1 []uint32,
+	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
@@ -64,17 +65,9 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col/numSubSketches should be positive")
 	}
 
-	effectiveRow := row
-	if effectiveRow > CM_ROW_NO {
-		effectiveRow = CM_ROW_NO
-	}
-	if len(seed1) < effectiveRow {
-		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: not enough row hash seeds")
-	}
-
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed1, global_min_cms_col/numSubSketches)
+		cm, err := NewCountMinSketch(row, subCol, seed, global_min_cms_col/numSubSketches)
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()
@@ -145,7 +138,7 @@ func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
 	return (idx + 1) % len(s.cm)
 }
 
-func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value float64) {
+func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta float64) {
 	// Hash the key exactly once; derive the split and every row column from it.
 	h := s.cm[0].baseHash(key)
 	idx := s.splitFromHash(h)
@@ -157,13 +150,14 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	// both cm[idx] (where we insert) and cm[next] (which we probe for the unseen
 	// error) without rehashing.
 	s.cm[idx].positionFromBase(h, pos)
-	s.cm[idx].cmProcessingAtPositions(pos, value)
+	s.cm[idx].cmProcessingAtPositions(pos, delta)
 
 	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
-	// value mass at these positions: the self-measured unseen error, in value-mass
-	// units (+value per insertion) to match the eps*||a||_1 error envelope. For a
-	// pure count workload every value is 1, so this reduces to the collision count.
-	unseenError := s.cm[next].estimateSum(pos)
+	// mass at these positions: the self-measured unseen error. It is expressed in
+	// whatever unit this sketch accumulates, which is exactly the unit of the
+	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
+	// mass for a sum sketch.
+	unseenError := s.cm[next].estimate(pos)
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
@@ -175,29 +169,71 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, value fl
 	}
 }
 
-func (s SelfMendingCountMinSketch) EstimateStringCount(key string) float64 {
+// RangeEstimate scores key across sketches without merging them.
+//
+// Merge widens every sketch to the widest and adds the cells; Expand *copies* a
+// key's cell into its widened position, so a key's cell value survives widening.
+// The sketches also share a seed, split seed and row count, so key routes to the
+// same sub-sketch in each. Therefore the merged cell at key's positions is
+// exactly the per-window sum, and
+//
+//	Estimate_merged(key) = min_r  sum_w  cell_w[r][pos_w(key, r)]
+//
+// which this computes directly: the key is hashed once, and each sketch only
+// recomputes its own columns (a few multiplies per row). No clone, no Expand, no
+// allocation, and nothing to free.
+//
+// Cost is O(len(sketches) * row) per key, against Merge's O(len(sketches) * row *
+// col) regardless of how many keys are scored. Prefer this while the number of
+// keys is well below col -- which is the heavy-hitters case, since the same keys
+// dominate every window and their union barely grows with the window count.
+//
+// It returns 0 for an empty slice. All sketches must be mergeable with each other
+// (same row, seed, split seed and sub-sketch count); RangeEstimate does not check,
+// because its callers hold sketches from one series, which always are.
+func RangeEstimate(key string, sketches []SelfMendingCountMinSketch) float64 {
+	if len(sketches) == 0 {
+		return 0
+	}
+	row := sketches[0].row
+	h := sketches[0].cm[0].baseHash(key)
+	idx := sketches[0].splitFromHash(h)
+
+	var accBuf [CM_ROW_NO]float64
+	var posBuf [CM_ROW_NO]int
+	acc, pos := accBuf[:row], posBuf[:row]
+
+	for i := range sketches {
+		sub := sketches[i].cm[idx]
+		sub.positionFromBase(h, pos)
+		sub.addRowCells(pos, acc)
+	}
+
+	// The same min-magnitude, signed estimator CountMinSketch.estimate uses.
+	res := math.MaxFloat64
+	best := 0
+	for r := 0; r < row; r++ {
+		if a := AbsFloat64(acc[r]); a < res {
+			res, best = a, r
+		}
+	}
+	return acc[best]
+}
+
+// EstimateString returns key's estimate under whatever this sketch accumulates.
+func (s SelfMendingCountMinSketch) EstimateString(key string) float64 {
 	// Same single-hash path as insert: one base hash drives both split and columns.
 	h := s.cm[0].baseHash(key)
 	idx := s.splitFromHash(h)
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]
 	s.cm[idx].positionFromBase(h, pos)
-	return s.cm[idx].estimateCount(pos)
+	return s.cm[idx].estimate(pos)
 }
 
-func (s SelfMendingCountMinSketch) EstimateStringSum(key string) float64 {
+func (s SelfMendingCountMinSketch) EstimateStringWithUnseenError(key string) (estimate float64, avgUnseenError float64) {
 	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringSum(key)
-}
-
-func (s SelfMendingCountMinSketch) EstimateStringSum2(key string) float64 {
-	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringSum2(key)
-}
-
-func (s SelfMendingCountMinSketch) EstimateStringCountWithUnseenError(key string) (estimate float64, avgUnseenError float64) {
-	idx := s.splitIndex(key)
-	return s.cm[idx].EstimateStringCount(key), s.AvgUnseenError(idx)
+	return s.cm[idx].EstimateString(key), s.AvgUnseenError(idx)
 }
 
 func (s SelfMendingCountMinSketch) validSketchIndex(sketchIndex int) bool {
@@ -302,7 +338,6 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
 	}
 
-	seed1 := seedSliceFromFolded(s.cm[0].seed, s.row)
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
 	totalCol := s.subCol * len(s.cm)
 
@@ -311,7 +346,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		s.row,
 		totalCol,
 		len(s.cm),
-		seed1,
+		s.cm[0].seed,
 		s.splitSeed,
 		globalMinCMSCol,
 	)

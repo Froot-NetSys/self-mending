@@ -12,7 +12,7 @@ func TestPagedReuseSteadyStateAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race")
 	}
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	// Warm the pools so the first measured cycle reuses pages.
 	for i := 0; i < 64; i++ {
@@ -40,7 +40,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race")
 	}
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	widths := []int{8, 64, 512, 2048, CM_COL_NO}
 
 	// Warm every width once; uniform pages mean any freed page serves any width.
@@ -69,7 +69,7 @@ func TestPagedReuseAcrossWidths(t *testing.T) {
 // to a new sketch must be zeroed, so counts from a freed sketch never leak into
 // the next one that reuses its pages.
 func TestPagedReuseCorrectness(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	// Fill a wide sketch, then free it so its pages return to the pool.
 	hot, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
@@ -79,7 +79,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 	for i := 0; i < 1000; i++ {
 		hot.CMProcessing("leak-me", 7)
 	}
-	if got := hot.EstimateStringCount("leak-me"); got < 1000 {
+	if got := hot.EstimateString("leak-me"); got < 1000 {
 		t.Fatalf("sanity: estimate %v < 1000 before free", got)
 	}
 	hot.FreeCountSketch()
@@ -90,7 +90,7 @@ func TestPagedReuseCorrectness(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.FreeCountSketch()
-	if got := fresh.EstimateStringCount("leak-me"); got != 0 {
-		t.Errorf("reused sketch leaked state: EstimateStringCount = %v, want 0", got)
+	if got := fresh.EstimateString("leak-me"); got != 0 {
+		t.Errorf("reused sketch leaked state: EstimateString = %v, want 0", got)
 	}
 }

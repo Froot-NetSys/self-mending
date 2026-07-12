@@ -45,6 +45,15 @@ func defaultKeyFunc(_ string, _ int64, val float64) string {
 	return strconv.FormatFloat(val, 'g', -1, 64)
 }
 
+// WeightFunc maps a sample to the delta added to its key's cells. The default
+// (defaultWeightFunc) returns 1, so the sketch counts insertions; return val to
+// make it accumulate value mass instead. A caller that wants both keeps two
+// managers, one per weight -- see the CountMinSketch doc for why that beats one
+// sketch with parallel count and sum regions.
+type WeightFunc func(seriesID string, t int64, val float64) float64
+
+func defaultWeightFunc(_ string, _ int64, _ float64) float64 { return 1 }
+
 // WindowStats is the snapshot handed to an AdaptPolicy when a window closes.
 // WeightedAvgUnseenError / WeightedAvgEWMAUnseenError are the sample-count-weighted blend of
 // the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
@@ -142,9 +151,9 @@ type TumblingConfig struct {
 	WindowSize int64 // window length in timestamp units; must be > 0
 	Origin     int64 // alignment epoch; windowIndex = floor((t-Origin)/WindowSize)
 
-	Row       int      // fixed number of hash rows per sub-sketch
-	Seed1     []uint32 // row hash seeds; len must be >= min(Row, CM_ROW_NO)
-	SplitSeed uint32   // seed routing keys between the two sub-sketches
+	Row       int    // fixed number of hash rows per sub-sketch
+	Seed      uint64 // 64-bit hash seed; per-row independence comes from rowMul, not this
+	SplitSeed uint32 // seed routing keys between the two sub-sketches
 
 	InitCol int // even width of the first window (per series); must be > 0
 	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
@@ -161,8 +170,17 @@ type TumblingConfig struct {
 	GlobalMinCMSCol int
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
+	Weight     WeightFunc  // nil => defaultWeightFunc (1 per insertion, i.e. counts)
 	Adapt      AdaptPolicy // nil => default target-error width controller
 	LatePolicy LatePolicy  // behaviour for late samples (default LateDrop)
+
+	// HeavyHitters is the capacity of the per-window top-k heavy-hitters heap. A
+	// Count-Min Sketch answers point queries but cannot enumerate its keys, so a
+	// top-k answer would otherwise need the full distinct-key set. When
+	// HeavyHitters > 0, each window keeps a bounded min-heap of its highest-count
+	// keys (O(HeavyHitters) space, updated on insert from the sketch estimate),
+	// enabling TopK without tracking every distinct key. 0 (default) disables it.
+	HeavyHitters int
 }
 
 // TumblingWindow is a single [start, end) bucket owning one self-mending sketch.
@@ -173,6 +191,7 @@ type TumblingWindow struct {
 	cms     SelfMendingCountMinSketch
 	samples uint64
 	closed  bool
+	hh      *TopKHeap // bounded heavy-hitters heap; nil when HeavyHitters == 0
 }
 
 // Index returns the window's index relative to Origin.
@@ -187,24 +206,37 @@ func (w *TumblingWindow) End() int64 { return w.end }
 // Samples returns how many samples were inserted into the window.
 func (w *TumblingWindow) Samples() uint64 { return w.samples }
 
-func (w *TumblingWindow) insert(key string, val float64) {
-	w.cms.SelfMendingCMProcessing(key, val)
+func (w *TumblingWindow) insert(key string, delta float64) {
+	w.cms.SelfMendingCMProcessing(key, delta)
 	w.samples++
+	if w.hh != nil {
+		// Offer the key with its just-updated sketch estimate so the heap tracks
+		// the current top-k. The estimate is non-decreasing within a window for
+		// non-negative deltas, which is what the bounded min-heap's admission
+		// argument needs; this is the standard CMS+heap heavy-hitters update.
+		//
+		// Offering the sketch's estimate rather than a running total the heap keeps
+		// itself is what makes re-admission work: a key evicted while small comes
+		// back at its true score, because the sketch never forgot its insertions.
+		w.hh.Offer(key, w.cms.EstimateString(key))
+	}
 }
 
-// EstimateCount returns the sketch count estimate for key in this window.
-func (w *TumblingWindow) EstimateCount(key string) float64 {
-	return w.cms.EstimateStringCount(key)
+// TopK returns up to k tracked heavy hitters of this window, highest score first
+// (ties broken by key). The bool is false when heavy-hitter tracking is disabled
+// (TumblingConfig.HeavyHitters == 0). At most HeavyHitters keys are tracked, so a
+// request for more than that many returns only what was retained.
+func (w *TumblingWindow) TopK(k int) ([]KeyCount, bool) {
+	if w.hh == nil {
+		return nil, false
+	}
+	return sortDescTopK(w.hh.Snapshot(), k), true
 }
 
-// EstimateSum returns the sketch sum estimate for key in this window.
-func (w *TumblingWindow) EstimateSum(key string) float64 {
-	return w.cms.EstimateStringSum(key)
-}
-
-// EstimateSum2 returns the sketch sum-of-squares estimate for key in this window.
-func (w *TumblingWindow) EstimateSum2(key string) float64 {
-	return w.cms.EstimateStringSum2(key)
+// Estimate returns the sketch estimate for key in this window, under whatever the
+// series' Weight function accumulates.
+func (w *TumblingWindow) Estimate(key string) float64 {
+	return w.cms.EstimateString(key)
 }
 
 // stats blends the two sub-sketches' unseen-error estimates, weighting each by
@@ -246,7 +278,7 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
 	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed1, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	if err != nil {
 		return err
 	}
@@ -256,12 +288,16 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 	// covering time span of a merged range. Expand preserves these on resize, and
 	// Clone copies them, so the stamp survives the merge pipeline.
 	cms.SetTimeRange(start, end)
-	s.cur = &TumblingWindow{
+	w := &TumblingWindow{
 		index: index,
 		start: start,
 		end:   end,
 		cms:   cms,
 	}
+	if s.cfg.HeavyHitters > 0 {
+		w.hh = NewTopKHeap(s.cfg.HeavyHitters)
+	}
+	s.cur = w
 	return nil
 }
 
@@ -314,7 +350,7 @@ func (s *WindowedSeries) insert(t int64, val float64) error {
 	}
 
 	key := s.cfg.Key(s.seriesID, t, val)
-	s.cur.insert(key, val)
+	s.cur.insert(key, s.cfg.Weight(s.seriesID, t, val))
 	return nil
 }
 
@@ -424,14 +460,6 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		return nil, errors.New("TumblingWindowManager: Row must be positive")
 	}
 
-	effRow := cfg.Row
-	if effRow > CM_ROW_NO {
-		effRow = CM_ROW_NO
-	}
-	if len(cfg.Seed1) < effRow {
-		return nil, fmt.Errorf("TumblingWindowManager: need at least %d row hash seeds, got %d", effRow, len(cfg.Seed1))
-	}
-
 	if cfg.InitCol <= 0 {
 		return nil, errors.New("TumblingWindowManager: InitCol must be positive")
 	}
@@ -456,6 +484,9 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.Retain < 0 {
 		cfg.Retain = 0
 	}
+	if cfg.HeavyHitters < 0 {
+		cfg.HeavyHitters = 0
+	}
 	// Segment size of the expandable index scheme. Default to CM_MIN_COL_NO so that
 	// callers that don't care about expansion still get a valid (non-zero) value
 	// instead of a divide-by-zero deeper in NewCountMinSketch. Round up to an even
@@ -468,6 +499,9 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	}
 	if cfg.TargetError <= 0 {
 		cfg.TargetError = 1.0
+	}
+	if cfg.Weight == nil {
+		cfg.Weight = defaultWeightFunc
 	}
 	if cfg.Key == nil {
 		cfg.Key = defaultKeyFunc
@@ -512,18 +546,18 @@ func (m *TumblingWindowManager) CurrentWindow(seriesID string) (*TumblingWindow,
 	return s.cur, true
 }
 
-// EstimateCount returns the count estimate for key in seriesID's current window.
-func (m *TumblingWindowManager) EstimateCount(seriesID, key string) (float64, bool) {
+// Estimate returns the sketch estimate for key in seriesID's current window.
+func (m *TumblingWindowManager) Estimate(seriesID, key string) (float64, bool) {
 	w, ok := m.CurrentWindow(seriesID)
 	if !ok {
 		return 0, false
 	}
-	return w.EstimateCount(key), true
+	return w.Estimate(key), true
 }
 
-// EstimateCountAt returns the count estimate for key in the window of seriesID
-// that contains timestamp t (current or any retained closed window).
-func (m *TumblingWindowManager) EstimateCountAt(seriesID, key string, t int64) (float64, bool) {
+// EstimateAt returns the sketch estimate for key in the window of seriesID that
+// contains timestamp t (current or any retained closed window).
+func (m *TumblingWindowManager) EstimateAt(seriesID, key string, t int64) (float64, bool) {
 	s := m.series[seriesID]
 	if s == nil {
 		return 0, false
@@ -532,7 +566,23 @@ func (m *TumblingWindowManager) EstimateCountAt(seriesID, key string, t int64) (
 	if w == nil {
 		return 0, false
 	}
-	return w.EstimateCount(key), true
+	return w.Estimate(key), true
+}
+
+// TopKAt returns up to k heavy hitters of the window of seriesID that contains
+// timestamp t. The bool is false if the series/window is unknown or heavy-hitter
+// tracking is disabled. Use SelfMendingSketches.TopK for a range spanning
+// multiple windows.
+func (m *TumblingWindowManager) TopKAt(seriesID string, k int, t int64) ([]KeyCount, bool) {
+	s := m.series[seriesID]
+	if s == nil {
+		return nil, false
+	}
+	w := s.windowAt(t)
+	if w == nil {
+		return nil, false
+	}
+	return w.TopK(k)
 }
 
 // WindowStatsAt returns the self-error stats of the window of seriesID

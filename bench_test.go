@@ -44,7 +44,7 @@ func benchKeys(n int) []string {
 // --- CountMinSketch ---
 
 func BenchmarkCMSInsert(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	s, err := NewCountMinSketch(benchRow, benchCol, seeds, benchCol)
 	if err != nil {
 		b.Fatal(err)
@@ -61,7 +61,7 @@ func BenchmarkCMSInsert(b *testing.B) {
 }
 
 func BenchmarkCMSEstimate(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	s, err := NewCountMinSketch(benchRow, benchCol, seeds, benchCol)
 	if err != nil {
 		b.Fatal(err)
@@ -76,14 +76,14 @@ func BenchmarkCMSEstimate(b *testing.B) {
 	b.ResetTimer()
 	var sink float64
 	for i := 0; i < b.N; i++ {
-		sink += s.EstimateStringCount(keys[i%len(keys)])
+		sink += s.EstimateString(keys[i%len(keys)])
 	}
 	benchSink = sink
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "estimates/sec")
 }
 
 func BenchmarkCMSNew(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -98,7 +98,7 @@ func BenchmarkCMSNew(b *testing.B) {
 // --- SelfMendingCountMinSketch ---
 
 func BenchmarkSelfMendingInsert(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit, CM_MIN_COL_NO*2)
 	if err != nil {
 		b.Fatal(err)
@@ -115,7 +115,7 @@ func BenchmarkSelfMendingInsert(b *testing.B) {
 }
 
 func BenchmarkSelfMendingEstimate(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(benchRow, benchCol, seeds, benchSplit, CM_MIN_COL_NO*2)
 	if err != nil {
 		b.Fatal(err)
@@ -130,14 +130,14 @@ func BenchmarkSelfMendingEstimate(b *testing.B) {
 	b.ResetTimer()
 	var sink float64
 	for i := 0; i < b.N; i++ {
-		sink += s.EstimateStringCount(keys[i%len(keys)])
+		sink += s.EstimateString(keys[i%len(keys)])
 	}
 	benchSink = sink
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "estimates/sec")
 }
 
 func BenchmarkSelfMendingNew(b *testing.B) {
-	seeds := testSeeds(benchRow)
+	seeds := testSeed
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -181,7 +181,7 @@ func perSketchHeap(t *testing.T, n int, construct func() func()) int64 {
 }
 
 func TestCMSMemoryFootprint(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	per := perSketchHeap(t, 100, func() func() {
 		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
@@ -190,8 +190,8 @@ func TestCMSMemoryFootprint(t *testing.T) {
 		return func() { s.FreeCountSketch() }
 	})
 
-	// count + sum + sum2 are each a row x col matrix of float64.
-	theoretical := int64(3 * CM_ROW_NO * CM_COL_NO * 8)
+	// One row x col matrix of float64.
+	theoretical := int64(CM_ROW_NO * CM_COL_NO * 8)
 	t.Logf("CMS per-sketch heap ~%d bytes (%.1f KiB); theoretical matrices=%d bytes; row=%d col=%d",
 		per, float64(per)/1024, theoretical, CM_ROW_NO, CM_COL_NO)
 
@@ -201,7 +201,7 @@ func TestCMSMemoryFootprint(t *testing.T) {
 }
 
 func TestSelfMendingMemoryFootprint(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	per := perSketchHeap(t, 100, func() func() {
 		s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, benchSplit, CM_MIN_COL_NO*2)
 		if err != nil {
@@ -212,7 +212,7 @@ func TestSelfMendingMemoryFootprint(t *testing.T) {
 
 	// Two sub-sketches of col/2 columns each => the same total width (and so
 	// roughly the same matrix memory) as one CM_COL_NO-wide CMS.
-	theoretical := int64(3 * CM_ROW_NO * CM_COL_NO * 8)
+	theoretical := int64(CM_ROW_NO * CM_COL_NO * 8)
 	t.Logf("self-mending per-sketch heap ~%d bytes (%.1f KiB); theoretical matrices=%d bytes; row=%d col=%d (2 x %d)",
 		per, float64(per)/1024, theoretical, CM_ROW_NO, CM_COL_NO, CM_COL_NO/2)
 

@@ -23,11 +23,9 @@ func mergeCountMinSketchesSameSize(a *CountMinSketch, b CountMinSketch) error {
 		return errors.New("self_mending: CountMinSketch merge requires matching col")
 	}
 
-	for i := 0; i < 3*a.n; i++ {
+	for i := 0; i < a.n; i++ {
 		a.pages[i>>pageShift][i&pageMask] += b.pages[i>>pageShift][i&pageMask]
 	}
-
-	recomputeCountMinSketchNorms(a)
 
 	if b.min_time < a.min_time {
 		a.min_time = b.min_time
@@ -133,7 +131,6 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 }
 
 func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
-	seed1 := seedSliceFromFolded(src.cm[0].seed, src.Row())
 	numSubSketches := src.NumSubSketches()
 	totalCol := src.SubSketchCol() * numSubSketches
 	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches
@@ -142,7 +139,7 @@ func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfM
 		src.Row(),
 		totalCol,
 		numSubSketches,
-		seed1,
+		src.cm[0].seed,
 		src.splitSeed,
 		globalMinCMSCol,
 	)

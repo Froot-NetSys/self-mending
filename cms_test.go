@@ -5,19 +5,13 @@ import (
 	"testing"
 )
 
-// testSeeds returns a deterministic set of n row-hash seeds so tests are
-// reproducible regardless of the global RNG state.
-func testSeeds(n int) []uint32 {
-	r := rand.New(rand.NewSource(42))
-	seeds := make([]uint32, n)
-	for i := range seeds {
-		seeds[i] = r.Uint32()
-	}
-	return seeds
-}
+// testSeed is a fixed, deterministic 64-bit hash seed so tests are reproducible
+// regardless of global RNG state. Its value is the seed the old testSeeds helper
+// (rand source 42) folded into, preserving prior hash behavior.
+const testSeed uint64 = 0x10E568975F7EC963
 
 func TestNewCountMinSketchValidation(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	if _, err := NewCountMinSketch(0, 16, seeds, 16); err == nil {
 		t.Error("expected error for row <= 0")
 	}
@@ -27,7 +21,7 @@ func TestNewCountMinSketchValidation(t *testing.T) {
 }
 
 func TestNewCountMinSketchCaps(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewCountMinSketch(CM_ROW_NO+100, CM_COL_NO+100000, seeds, CM_COL_NO+100000)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -45,37 +39,45 @@ func TestNewCountMinSketchCaps(t *testing.T) {
 // With a single key there are no collisions, so the count/sum/sum2 estimates
 // are exact. A key that was never inserted reads back zero.
 func TestCountMinSketchSingleKeyExact(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	defer s.FreeCountSketch()
 
+	// The sketch accumulates whatever delta it is fed: 1 per insertion makes it a
+	// frequency sketch, the sample value makes it a sum sketch. A single key at a
+	// width this large never collides, so both are exact.
 	const n = 5
 	const val = 2.0
+
+	freq, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer freq.FreeCountSketch()
+
 	for i := 0; i < n; i++ {
-		s.CMProcessing("apple", val)
+		s.CMProcessing("apple", val) // sum sketch
+		freq.CMProcessing("apple", 1)
 	}
 
-	if got := s.EstimateStringCount("apple"); got != n {
+	if got := freq.EstimateString("apple"); got != n {
 		t.Errorf("count(apple) = %v, want %v", got, float64(n))
 	}
-	if got := s.EstimateStringSum("apple"); got != n*val {
+	if got := s.EstimateString("apple"); got != n*val {
 		t.Errorf("sum(apple) = %v, want %v", got, n*val)
 	}
-	if got := s.EstimateStringSum2("apple"); got != n*val*val {
-		t.Errorf("sum2(apple) = %v, want %v", got, n*val*val)
-	}
-	if got := s.EstimateStringCount("never-inserted"); got != 0 {
-		t.Errorf("count(never-inserted) = %v, want 0", got)
+	if got := s.EstimateString("never-inserted"); got != 0 {
+		t.Errorf("estimate(never-inserted) = %v, want 0", got)
 	}
 }
 
 // The defining guarantee of a Count-Min Sketch: it never underestimates the
 // true frequency of a key (collisions can only inflate the count).
 func TestCountMinSketchNeverUnderestimates(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -92,7 +94,7 @@ func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 	}
 
 	for k, want := range truth {
-		if got := s.EstimateStringCount(k); got < want {
+		if got := s.EstimateString(k); got < want {
 			t.Errorf("count(%s) = %v underestimates true count %v", k, got, want)
 		}
 	}
@@ -101,14 +103,14 @@ func TestCountMinSketchNeverUnderestimates(t *testing.T) {
 // FreeCountSketch returns the backing arrays to the pools; a sketch built right
 // afterwards must start from a clean (zeroed) state and not see stale counts.
 func TestCountMinSketchPoolReuse(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 	for iter := 0; iter < 3; iter++ {
 		s, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_COL_NO)
 		if err != nil {
 			t.Fatalf("iter %d: New: %v", iter, err)
 		}
 		s.CMProcessing("x", 1)
-		if got := s.EstimateStringCount("x"); got != 1 {
+		if got := s.EstimateString("x"); got != 1 {
 			t.Errorf("iter %d: count(x) = %v, want 1 (stale state from pool?)", iter, got)
 		}
 		if err := s.FreeCountSketch(); err != nil {
@@ -118,7 +120,7 @@ func TestCountMinSketchPoolReuse(t *testing.T) {
 }
 
 func TestCountMinSketchCloneCopiesCellsAndDoesNotSharePages(t *testing.T) {
-	seeds := testSeeds(CM_ROW_NO)
+	seeds := testSeed
 
 	original, err := NewCountMinSketch(2, 4, seeds, 2)
 	if err != nil {

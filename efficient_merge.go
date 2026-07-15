@@ -21,28 +21,20 @@ func mergeCountMinSketches(a *CountMinSketch, b CountMinSketch) error {
 		return err
 	}
 
-	aRegionOff := [3]int{0, a.n, 2 * a.n}
-	bRegionOff := [3]int{0, b.n, 2 * b.n}
+	for row := 0; row < a.row; row++ {
+		aBase := row * a.col
+		bBase := row * b.col
 
-	for region := 0; region < 3; region++ {
-		for row := 0; row < a.row; row++ {
-			aBase := aRegionOff[region] + row*a.col
-			bBase := bRegionOff[region] + row*b.col
+		for dstCol := 0; dstCol < a.col; dstCol++ {
+			srcCol := srcForDst[dstCol]
 
-			for dstCol := 0; dstCol < a.col; dstCol++ {
-				srcCol := srcForDst[dstCol]
+			aIdx := aBase + dstCol
+			bIdx := bBase + srcCol
 
-				aIdx := aBase + dstCol
-				bIdx := bBase + srcCol
-
-				a.pages[aIdx>>pageShift][aIdx&pageMask] +=
-					b.pages[bIdx>>pageShift][bIdx&pageMask]
-			}
+			a.pages[aIdx>>pageShift][aIdx&pageMask] +=
+				b.pages[bIdx>>pageShift][bIdx&pageMask]
 		}
 	}
-
-	// todo - dont know if necessary
-	recomputeCountMinSketchNorms(a)
 
 	if b.min_time < a.min_time {
 		a.min_time = b.min_time

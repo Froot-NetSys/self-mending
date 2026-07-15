@@ -150,6 +150,55 @@ func TestEfficientMergeVirtuallyExpandsAndCombinesSelfMendingSketches(t *testing
 	testHelpersAssertRows(t, &narrow.cm[1], narrowCM1)
 }
 
+// TestEfficientMergeAcrossMultiplePages guards against a regression where
+// mergeCountMinSketches indexed three n-sized regions per sketch (a stale
+// layout from before CountMinSketch moved to a single accumulator). That
+// bug stayed hidden in small fixtures because 3*n still fit inside one
+// page; sketches wide enough to span multiple pages either panicked with
+// an out-of-range page index or, at other sizes, silently summed the
+// wrong cells. row*col here is chosen to require more than one page.
+func TestEfficientMergeAcrossMultiplePages(t *testing.T) {
+	seeds := testSeed
+
+	const row, numSubSketches, totalCol = 2, 2, 200
+	const subCol = totalCol / numSubSketches // 100 -> row*subCol = 200 > pageSizeFloats
+
+	a := testNewSelfMendingCMS(t, row, totalCol, numSubSketches, seeds, 12345, 4)
+	defer func() { _ = a.FreeCountSketch() }()
+
+	b := testNewSelfMendingCMS(t, row, totalCol, numSubSketches, seeds, 12345, 4)
+	defer func() { _ = b.FreeCountSketch() }()
+
+	aRows := make([][]float64, row)
+	bRows := make([][]float64, row)
+	want := make([][]float64, row)
+	for r := 0; r < row; r++ {
+		aRows[r] = make([]float64, subCol)
+		bRows[r] = make([]float64, subCol)
+		want[r] = make([]float64, subCol)
+		for c := 0; c < subCol; c++ {
+			aRows[r][c] = float64(r*1000 + c)
+			bRows[r][c] = float64(r*1000+c) * 2
+			want[r][c] = aRows[r][c] + bRows[r][c]
+		}
+	}
+
+	for i := range a.cm {
+		mergeTestSetRows(t, &a.cm[i], aRows)
+		mergeTestSetRows(t, &b.cm[i], bRows)
+	}
+
+	merged, err := EfficientMerge([]SelfMendingCountMinSketch{a, b})
+	if err != nil {
+		t.Fatalf("EfficientMerge: %v", err)
+	}
+	defer func() { _ = merged.FreeCountSketch() }()
+
+	for i := range merged.cm {
+		testHelpersAssertRows(t, &merged.cm[i], want)
+	}
+}
+
 func TestEfficientMergeReconcilesTimeBounds(t *testing.T) {
 	seeds := testSeed
 

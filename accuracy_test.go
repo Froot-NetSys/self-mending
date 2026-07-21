@@ -175,8 +175,12 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	distinct := 0
 
 	actualOverSum := make([]float64, p.subSketches)
+	actualRelativeOverSum := make([]float64, p.subSketches)
 	actualSamples := make([]float64, p.subSketches)
+	insertedElements := make([]uint64, p.subSketches)
+
 	var totalActualOverSum float64
+	var totalActualRelativeOverSum float64
 	var totalActualSamples float64
 
 	const actualEWMAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
@@ -192,6 +196,8 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		idx := sm.splitIndex(key)
 
 		truth[k]++
+		insertedElements[idx]++
+
 		plain.CMProcessing(key, 1)
 		sm.SelfMendingCMProcessing(key, 1)
 
@@ -200,9 +206,15 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
 		}
 
+		actualRelativeOver :=
+			actualOver / float64(insertedElements[idx])
+
 		actualOverSum[idx] += actualOver
+		actualRelativeOverSum[idx] += actualRelativeOver
 		actualSamples[idx]++
+
 		totalActualOverSum += actualOver
+		totalActualRelativeOverSum += actualRelativeOver
 		totalActualSamples++
 
 		if actualSamples[idx] == 1 {
@@ -244,14 +256,20 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
 
-	var totalSelf = sm.WeightedAvgUnseenError()
+	totalSelf := sm.WeightedAvgUnseenError()
+	totalSelfRelative := sm.WeightedAvgRelativeUnseenError()
+
 	for j := 0; j < p.subSketches; j++ {
 		var actual float64
+		var actualRelative float64
+
 		if actualSamples[j] > 0 {
 			actual = actualOverSum[j] / actualSamples[j]
+			actualRelative = actualRelativeOverSum[j] / actualSamples[j]
 		}
 
 		self := sm.AvgUnseenError(j)
+		selfRelative := sm.AvgRelativeUnseenError(j)
 		estimatedEWMA := sm.EWMAUnseenError(j)
 
 		if self < 0 {
@@ -260,13 +278,26 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		if actual < 0 {
 			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actual)
 		}
+		if selfRelative < 0 {
+			t.Errorf("sub-sketch %d: self-measured relative unseen error %.6f < 0", j, selfRelative)
+		}
+		if actualRelative < 0 {
+			t.Errorf("sub-sketch %d: actual relative over-count %.6f < 0", j, actualRelative)
+		}
 
-		t.Logf("  sub-sketch %d: self-measured=%.3f  actual(per-insertion)=%.3f  estimated-ewma=%.3f  actual-ewma=%.3f  unseen-samples=%d actual-samples=%.0f",
-			j, self, actual, estimatedEWMA, actualEWMA[j], unseenSamples(sm, j), actualSamples[j])
+		t.Logf(
+			"  sub-sketch %d: self-measured=%.3f  actual(per-insertion)=%.3f  "+
+				"self-relative=%.6f  actual-relative=%.6f  "+
+				"estimated-ewma=%.3f  actual-ewma=%.3f  "+
+				"unseen-samples=%d actual-samples=%.0f",
+			j, self, actual, selfRelative, actualRelative, estimatedEWMA, actualEWMA[j], unseenSamples(sm, j), actualSamples[j])
 	}
 
 	totalActual := totalActualOverSum / totalActualSamples
-	t.Logf("self-measurement total=%.3f   actual total=%.3f", totalSelf, totalActual)
+	totalActualRelative := totalActualRelativeOverSum / totalActualSamples
+	t.Logf(
+		"self-measurement total=%.3f  actual total=%.3f  "+
+			"self-relative total=%.6f  actual-relative total=%.6f", totalSelf, totalActual, totalSelfRelative, totalActualRelative)
 }
 
 // unseenSamples reports the per-sub-sketch unseen-error sample count.

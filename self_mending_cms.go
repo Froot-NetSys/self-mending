@@ -22,6 +22,9 @@ type SelfMendingCountMinSketch struct {
 	unseenSum     []float64
 	unseenSamples []uint64
 	EWMAUnseenAvg []float64
+
+	insertedElements  []uint64
+	relativeUnseenSum []float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -78,13 +81,15 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	}
 
 	return SelfMendingCountMinSketch{
-		row:           cms[0].Row(),
-		subCol:        cms[0].Col(),
-		splitSeed:     splitSeed,
-		cm:            cms,
-		unseenSum:     make([]float64, numSubSketches),
-		unseenSamples: make([]uint64, numSubSketches),
-		EWMAUnseenAvg: make([]float64, numSubSketches),
+		row:               cms[0].Row(),
+		subCol:            cms[0].Col(),
+		splitSeed:         splitSeed,
+		cm:                cms,
+		unseenSum:         make([]float64, numSubSketches),
+		unseenSamples:     make([]uint64, numSubSketches),
+		EWMAUnseenAvg:     make([]float64, numSubSketches),
+		insertedElements:  make([]uint64, numSubSketches),
+		relativeUnseenSum: make([]float64, numSubSketches),
 	}, nil
 }
 
@@ -151,6 +156,7 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// error) without rehashing.
 	s.cm[idx].positionFromBase(h, pos)
 	s.cm[idx].cmProcessingAtPositions(pos, delta)
+	s.insertedElements[idx]++
 
 	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
 	// mass at these positions: the self-measured unseen error. It is expressed in
@@ -158,15 +164,27 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
 	// mass for a sum sketch.
 	unseenError := s.cm[next].estimate(pos)
+
+	// General unseen error.
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
+	// EWMA of the unseen error.
 	if s.unseenSamples[next] == 1 {
 		s.EWMAUnseenAvg[next] = unseenError
 	} else {
 		s.EWMAUnseenAvg[next] =
 			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
+
+	// Relative unseen error, normalized by how many elements have been
+	// inserted into the probed sub-sketch so far.
+	relativeUnseenError := 0.0
+	if s.insertedElements[next] > 0 {
+		relativeUnseenError =
+			unseenError / float64(s.insertedElements[next])
+	}
+	s.relativeUnseenSum[next] += relativeUnseenError
 }
 
 // RangeEstimate scores key across sketches without merging them.
@@ -254,6 +272,13 @@ func (s SelfMendingCountMinSketch) EWMAUnseenError(sketchIndex int) float64 {
 	return s.EWMAUnseenAvg[sketchIndex]
 }
 
+func (s SelfMendingCountMinSketch) AvgRelativeUnseenError(sketchIndex int) float64 {
+	if !s.validSketchIndex(sketchIndex) || s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+	return s.relativeUnseenSum[sketchIndex] / float64(s.unseenSamples[sketchIndex])
+}
+
 func (s SelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
 	var weightedSum float64
 	var totalSamples uint64
@@ -292,6 +317,22 @@ func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
 		return 0
 	}
 	return weightedSum / float64(totalSamples)
+}
+
+func (s SelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() float64 {
+	var totalRelativeError float64
+	var totalSamples uint64
+
+	for i := range s.cm {
+		totalRelativeError += s.relativeUnseenSum[i]
+		totalSamples += s.unseenSamples[i]
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+
+	return totalRelativeError / float64(totalSamples)
 }
 
 func (s SelfMendingCountMinSketch) AvgUnseenErrorCMS1() float64 {
@@ -334,8 +375,11 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 
 	if len(s.unseenSum) != len(s.cm) ||
 		len(s.unseenSamples) != len(s.cm) ||
-		len(s.EWMAUnseenAvg) != len(s.cm) {
-		return SelfMendingCountMinSketch{}, errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
+		len(s.EWMAUnseenAvg) != len(s.cm) ||
+		len(s.insertedElements) != len(s.cm) ||
+		len(s.relativeUnseenSum) != len(s.cm) {
+		return SelfMendingCountMinSketch{},
+			errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
 	}
 
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
@@ -367,6 +411,8 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		clone.unseenSum[i] = s.unseenSum[i]
 		clone.unseenSamples[i] = s.unseenSamples[i]
 		clone.EWMAUnseenAvg[i] = s.EWMAUnseenAvg[i]
+		clone.insertedElements[i] = s.insertedElements[i]
+		clone.relativeUnseenSum[i] = s.relativeUnseenSum[i]
 	}
 
 	return clone, nil

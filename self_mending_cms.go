@@ -165,11 +165,11 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// mass for a sum sketch.
 	unseenError := s.cm[next].estimate(pos)
 
-	// GENERAL UNSEEN ERROR
+	// General unseen error.
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
-	// EWMA
+	// EWMA of the unseen error.
 	if s.unseenSamples[next] == 1 {
 		s.EWMAUnseenAvg[next] = unseenError
 	} else {
@@ -177,7 +177,8 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
 
-	// RELATIVE UNSEEN ERROR
+	// Relative unseen error, normalized by how many elements have been
+	// inserted into the probed sub-sketch so far.
 	relativeUnseenError := 0.0
 	if s.insertedElements[next] > 0 {
 		relativeUnseenError =
@@ -373,11 +374,14 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	}
 
 	if len(s.unseenSum) != len(s.cm) ||
-		len(s.unseenSamples) != len(s.cm) || len(s.EWMAUnseenAvg) != len(s.cm) || len(s.insertedElements) != len(s.cm) ||
+		len(s.unseenSamples) != len(s.cm) ||
+		len(s.EWMAUnseenAvg) != len(s.cm) ||
+		len(s.insertedElements) != len(s.cm) ||
 		len(s.relativeUnseenSum) != len(s.cm) {
 		return SelfMendingCountMinSketch{},
 			errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
 	}
+
 	globalMinCMSCol := s.cm[0].global_min_col * len(s.cm)
 	totalCol := s.subCol * len(s.cm)
 

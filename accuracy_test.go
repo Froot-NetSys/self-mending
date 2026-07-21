@@ -278,6 +278,12 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		if actual < 0 {
 			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actual)
 		}
+		if selfRelative < 0 {
+			t.Errorf("sub-sketch %d: self-measured relative unseen error %.6f < 0", j, selfRelative)
+		}
+		if actualRelative < 0 {
+			t.Errorf("sub-sketch %d: actual relative over-count %.6f < 0", j, actualRelative)
+		}
 
 		t.Logf(
 			"  sub-sketch %d: self-measured=%.3f  actual(per-insertion)=%.3f  "+

@@ -19,12 +19,12 @@ type SelfMendingCountMinSketch struct {
 
 	cm []CountMinSketch
 
-	unseenSum     []float64
-	unseenSamples []uint64
-	EWMAUnseenAvg []float64
-
-	insertedElements  []uint64
-	relativeUnseenSum []float64
+	unseenSum             []float64
+	unseenSamples         []uint64
+	EWMAUnseenAvg         []float64
+	insertedElements      []uint64
+	relativeUnseenSum     []float64
+	totalInsertedElements uint64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -81,15 +81,16 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	}
 
 	return SelfMendingCountMinSketch{
-		row:               cms[0].Row(),
-		subCol:            cms[0].Col(),
-		splitSeed:         splitSeed,
-		cm:                cms,
-		unseenSum:         make([]float64, numSubSketches),
-		unseenSamples:     make([]uint64, numSubSketches),
-		EWMAUnseenAvg:     make([]float64, numSubSketches),
-		insertedElements:  make([]uint64, numSubSketches),
-		relativeUnseenSum: make([]float64, numSubSketches),
+		row:                   cms[0].Row(),
+		subCol:                cms[0].Col(),
+		splitSeed:             splitSeed,
+		cm:                    cms,
+		unseenSum:             make([]float64, numSubSketches),
+		unseenSamples:         make([]uint64, numSubSketches),
+		EWMAUnseenAvg:         make([]float64, numSubSketches),
+		insertedElements:      make([]uint64, numSubSketches),
+		relativeUnseenSum:     make([]float64, numSubSketches),
+		totalInsertedElements: 0,
 	}, nil
 }
 
@@ -157,6 +158,7 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	s.cm[idx].positionFromBase(h, pos)
 	s.cm[idx].cmProcessingAtPositions(pos, delta)
 	s.insertedElements[idx]++
+	s.totalInsertedElements++
 
 	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
 	// mass at these positions: the self-measured unseen error. It is expressed in
@@ -177,13 +179,14 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
 
-	// Relative unseen error, normalized by how many elements have been
-	// inserted into the probed sub-sketch so far.
+	// Relative unseen error, normalized by the number of elements inserted
+	// into the entire self-mending structure so far.
 	relativeUnseenError := 0.0
-	if s.insertedElements[next] > 0 {
+	if s.totalInsertedElements > 0 {
 		relativeUnseenError =
-			unseenError / float64(s.insertedElements[next])
+			unseenError / float64(s.totalInsertedElements)
 	}
+
 	s.relativeUnseenSum[next] += relativeUnseenError
 }
 
@@ -414,6 +417,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		clone.insertedElements[i] = s.insertedElements[i]
 		clone.relativeUnseenSum[i] = s.relativeUnseenSum[i]
 	}
+	clone.totalInsertedElements = s.totalInsertedElements
 
 	return clone, nil
 }

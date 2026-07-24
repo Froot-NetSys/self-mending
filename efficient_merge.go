@@ -76,6 +76,7 @@ func mergeSelfMendingCountMinSketches(
 		// needs the original sample counts.
 		a.unseenSamples[i] += b.unseenSamples[i]
 	}
+	a.totalInsertedElements += b.totalInsertedElements
 
 	return nil
 }

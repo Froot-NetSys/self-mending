@@ -161,6 +161,17 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	}
 	defer plain.FreeCountSketch()
 
+	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
+		CM_ROW_NO,
+		CM_COL_NO,
+		seeds,
+		p.seed+1, // independent, reproducible probe RNG
+		CM_MIN_COL_NO,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer randomProbe.FreeCountSketch()
 	// Single pass: draw the Zipf stream, build exact ground truth, and feed the
 	// same key sequence to both sketches. rand.Zipf yields k in [0, support-1]
 	// with P(k) proportional to (1+k)^(-s), i.e. rank r=k+1 with P(r) ~ r^(-s),
@@ -177,7 +188,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	actualOverSum := make([]float64, p.subSketches)
 	actualRelativeOverSum := make([]float64, p.subSketches)
 	actualSamples := make([]float64, p.subSketches)
-	insertedElements := make([]uint64, p.subSketches)
 
 	var totalActualOverSum float64
 	var totalActualRelativeOverSum float64
@@ -196,18 +206,19 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		idx := sm.splitIndex(key)
 
 		truth[k]++
-		insertedElements[idx]++
 
 		plain.CMProcessing(key, 1)
 		sm.SelfMendingCMProcessing(key, 1)
+		randomProbe.SelfMendingCMProcessing(key, 1)
 
 		actualOver := sm.EstimateString(key) - float64(truth[k])
 		if actualOver < 0 {
 			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
 		}
 
-		actualRelativeOver :=
-			actualOver / float64(insertedElements[idx])
+		// i+1 is the total number of elements inserted into the entire
+		// self-mending structure, including the current element.
+		actualRelativeOver := actualOver / float64(i+1)
 
 		actualOverSum[idx] += actualOver
 		actualRelativeOverSum[idx] += actualRelativeOver
@@ -233,6 +244,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	for _, minCount := range []uint64{0, 100} {
 		smRep := evalError(t, sm.EstimateString, keys, truth, minCount)
 		plRep := evalError(t, plain.EstimateString, keys, truth, minCount)
+		rpRep := evalError(t, randomProbe.EstimateString, keys, truth, minCount)
 
 		label := "all keys"
 		if minCount > 0 {
@@ -247,6 +259,10 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 			smRep.l1, smRep.l2, smRep.meanRel, smRep.p99Rel, smRep.maxRel, smRep.maxAbs)
 		t.Logf("  plain CMS:    L1=%.0f L2=%.1f mean_rel=%.4f p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
 			plRep.l1, plRep.l2, plRep.meanRel, plRep.p99Rel, plRep.maxRel, plRep.maxAbs)
+		t.Logf(
+			"  random-probe: L1=%.0f L2=%.1f mean_rel=%.4f "+
+				"p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
+			rpRep.l1, rpRep.l2, rpRep.meanRel, rpRep.p99Rel, rpRep.maxRel, rpRep.maxAbs)
 	}
 
 	// Self-measurement validation. AvgUnseenError(j) is the sketch's own
@@ -298,6 +314,13 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	t.Logf(
 		"self-measurement total=%.3f  actual total=%.3f  "+
 			"self-relative total=%.6f  actual-relative total=%.6f", totalSelf, totalActual, totalSelfRelative, totalActualRelative)
+
+	t.Logf(
+		"random-probe self-measurement: "+
+			"avg-unseen=%.3f  avg-relative=%.6f  "+
+			"ewma-unseen=%.3f  unseen-samples=%d",
+		randomProbe.AvgUnseenError(), randomProbe.AvgRelativeUnseenError(), randomProbe.EWMAUnseenError(), randomProbe.UnseenSamples(),
+	)
 }
 
 // unseenSamples reports the per-sub-sketch unseen-error sample count.

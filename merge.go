@@ -71,7 +71,7 @@ func mergeSelfMendingCountMinSketchesSameSize(
 		)
 		a.unseenSamples[i] += b.unseenSamples[i]
 	}
-
+	a.totalInsertedElements += b.totalInsertedElements
 	return nil
 }
 func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {

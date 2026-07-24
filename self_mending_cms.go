@@ -25,6 +25,7 @@ type SelfMendingCountMinSketch struct {
 	insertedElements      []uint64
 	relativeUnseenSum     []float64
 	totalInsertedElements uint64
+	totalEWMAUnseenAvg    float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -91,6 +92,7 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 		insertedElements:      make([]uint64, numSubSketches),
 		relativeUnseenSum:     make([]float64, numSubSketches),
 		totalInsertedElements: 0,
+		totalEWMAUnseenAvg:    0,
 	}, nil
 }
 
@@ -178,6 +180,11 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 		s.EWMAUnseenAvg[next] =
 			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
 	}
+
+	// Global chronological EWMA. Unlike the per-sub-sketch EWMA, this uses
+	// a zero-initialized recurrence so ordered sketches can be merged exactly.
+	s.totalEWMAUnseenAvg =
+		EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.totalEWMAUnseenAvg
 
 	// Relative unseen error, normalized by the number of elements inserted
 	// into the entire self-mending structure so far.
@@ -320,6 +327,13 @@ func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
 		return 0
 	}
 	return weightedSum / float64(totalSamples)
+}
+
+func (s SelfMendingCountMinSketch) TotalEWMAUnseenError() float64 {
+	if s.totalInsertedElements == 0 {
+		return 0
+	}
+	return s.totalEWMAUnseenAvg
 }
 
 func (s SelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() float64 {

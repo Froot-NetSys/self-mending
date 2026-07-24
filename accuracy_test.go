@@ -192,6 +192,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	var totalActualOverSum float64
 	var totalActualRelativeOverSum float64
 	var totalActualSamples float64
+	var totalActualEWMA float64
 
 	const actualEWMAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
 	actualEWMA := make([]float64, p.subSketches)
@@ -211,6 +212,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		sm.SelfMendingCMProcessing(key, 1)
 		randomProbe.SelfMendingCMProcessing(key, 1)
 
+		// todo - check
 		actualOver := sm.EstimateString(key) - float64(truth[k])
 		if actualOver < 0 {
 			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
@@ -232,6 +234,13 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 			actualEWMA[idx] = actualOver
 		} else {
 			actualEWMA[idx] = actualEWMAlpha*actualOver + (1-actualEWMAlpha)*actualEWMA[idx]
+		}
+
+		if totalActualSamples == 1 {
+			totalActualEWMA = actualOver
+		} else {
+			totalActualEWMA =
+				actualEWMAlpha*actualOver + (1-actualEWMAlpha)*totalActualEWMA
 		}
 	}
 
@@ -274,7 +283,8 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	totalSelf := sm.WeightedAvgUnseenError()
 	totalSelfRelative := sm.WeightedAvgRelativeUnseenError()
-
+	selfWeightedEWMA := sm.WeightedAvgEWMAUnseenError()
+	totalSelfEWMA := sm.TotalEWMAUnseenError()
 	for j := 0; j < p.subSketches; j++ {
 		var actual float64
 		var actualRelative float64
@@ -313,7 +323,10 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	totalActualRelative := totalActualRelativeOverSum / totalActualSamples
 	t.Logf(
 		"self-measurement total=%.3f  actual total=%.3f  "+
-			"self-relative total=%.6f  actual-relative total=%.6f", totalSelf, totalActual, totalSelfRelative, totalActualRelative)
+			"self-relative total=%.6f  actual-relative total=%.6f  "+
+			"self-ewma total=%.3f weighted-self-ewma total=%.3f  actual-ewma total=%.3f",
+		totalSelf, totalActual, totalSelfRelative, totalActualRelative, totalSelfEWMA, selfWeightedEWMA, totalActualEWMA,
+	)
 
 	t.Logf(
 		"random-probe self-measurement: "+

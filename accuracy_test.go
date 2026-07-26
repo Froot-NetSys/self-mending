@@ -208,28 +208,30 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 		truth[k]++
 
+		// inserting into sketches
 		plain.CMProcessing(key, 1)
 		sm.SelfMendingCMProcessing(key, 1)
 		randomProbe.SelfMendingCMProcessing(key, 1)
 
-		// todo - check
-		actualOver := sm.EstimateString(key) - float64(truth[k])
+		// This is the actual error!
+		actualOver := plain.EstimateString(key) - float64(truth[k])
 		if actualOver < 0 {
 			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
 		}
 
-		// i+1 is the total number of elements inserted into the entire
-		// self-mending structure, including the current element.
-		actualRelativeOver := actualOver / float64(i+1)
+		totalActualSamples++
 
+		actualRelativeOver := actualOver / float64(totalActualSamples)
+
+		// collect the actual metrics but partition over the sub-sketches indices
 		actualOverSum[idx] += actualOver
 		actualRelativeOverSum[idx] += actualRelativeOver
 		actualSamples[idx]++
 
 		totalActualOverSum += actualOver
 		totalActualRelativeOverSum += actualRelativeOver
-		totalActualSamples++
 
+		// Calculate actual EWMA, once partitioned, one total\global
 		if actualSamples[idx] == 1 {
 			actualEWMA[idx] = actualOver
 		} else {
@@ -281,51 +283,51 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 
 	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
 
-	totalSelf := sm.WeightedAvgUnseenError()
+	totalSelfUnseenAvg := sm.WeightedAvgUnseenError()
 	totalSelfRelative := sm.WeightedAvgRelativeUnseenError()
 	selfWeightedEWMA := sm.WeightedAvgEWMAUnseenError()
 	totalSelfEWMA := sm.TotalEWMAUnseenError()
 	for j := 0; j < p.subSketches; j++ {
-		var actual float64
-		var actualRelative float64
+		var actualErrorAvg float64
+		var actualRelativeAvg float64
 
 		if actualSamples[j] > 0 {
-			actual = actualOverSum[j] / actualSamples[j]
-			actualRelative = actualRelativeOverSum[j] / actualSamples[j]
+			actualErrorAvg = actualOverSum[j] / actualSamples[j]
+			actualRelativeAvg = actualRelativeOverSum[j] / actualSamples[j]
 		}
 
-		self := sm.AvgUnseenError(j)
-		selfRelative := sm.AvgRelativeUnseenError(j)
-		estimatedEWMA := sm.EWMAUnseenError(j)
+		selfUnseenAvg := sm.AvgUnseenError(j)
+		selfRelativeAvg := sm.AvgRelativeUnseenError(j)
+		selfEWMA := sm.EWMAUnseenError(j)
 
-		if self < 0 {
-			t.Errorf("sub-sketch %d: self-measured unseen error %.3f < 0", j, self)
+		if selfUnseenAvg < 0 {
+			t.Errorf("sub-sketch %d: self-measured unseen error %.3f < 0", j, selfUnseenAvg)
 		}
-		if actual < 0 {
-			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actual)
+		if actualErrorAvg < 0 {
+			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actualErrorAvg)
 		}
-		if selfRelative < 0 {
-			t.Errorf("sub-sketch %d: self-measured relative unseen error %.6f < 0", j, selfRelative)
+		if actualRelativeAvg < 0 {
+			t.Errorf("sub-sketch %d: self-measured relative unseen error %.6f < 0", j, actualRelativeAvg)
 		}
-		if actualRelative < 0 {
-			t.Errorf("sub-sketch %d: actual relative over-count %.6f < 0", j, actualRelative)
+		if actualRelativeAvg < 0 {
+			t.Errorf("sub-sketch %d: actual relative over-count %.6f < 0", j, actualRelativeAvg)
 		}
 
 		t.Logf(
-			"  sub-sketch %d: self-measured=%.3f  actual(per-insertion)=%.3f  "+
-				"self-relative=%.6f  actual-relative=%.6f  "+
-				"estimated-ewma=%.3f  actual-ewma=%.3f  "+
+			"  sub-sketch %d: self-measured-error-avg=%.3f  actual-error-avg=%.3f  "+
+				"self-relative-avg=%.6f  actual-relative-avg=%.6f  "+
+				"self-ewma=%.3f  actual-ewma=%.3f  "+
 				"unseen-samples=%d actual-samples=%.0f",
-			j, self, actual, selfRelative, actualRelative, estimatedEWMA, actualEWMA[j], unseenSamples(sm, j), actualSamples[j])
+			j, selfUnseenAvg, actualErrorAvg, selfRelativeAvg, actualRelativeAvg, selfEWMA, actualEWMA[j], unseenSamples(sm, j), actualSamples[j])
 	}
 
-	totalActual := totalActualOverSum / totalActualSamples
-	totalActualRelative := totalActualRelativeOverSum / totalActualSamples
+	totalActualErrorAvg := totalActualOverSum / totalActualSamples
+	totalActualRelativeAvg := totalActualRelativeOverSum / totalActualSamples
 	t.Logf(
-		"self-measurement total=%.3f  actual total=%.3f  "+
+		"self-measurement total error-avg=%.3f  actual total error-avg=%.3f  "+
 			"self-relative total=%.6f  actual-relative total=%.6f  "+
 			"self-ewma total=%.3f weighted-self-ewma total=%.3f  actual-ewma total=%.3f",
-		totalSelf, totalActual, totalSelfRelative, totalActualRelative, totalSelfEWMA, selfWeightedEWMA, totalActualEWMA,
+		totalSelfUnseenAvg, totalActualErrorAvg, totalSelfRelative, totalActualRelativeAvg, totalSelfEWMA, selfWeightedEWMA, totalActualEWMA,
 	)
 
 	t.Logf(

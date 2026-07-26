@@ -76,6 +76,12 @@ func mergeSelfMendingCountMinSketches(
 		// needs the original sample counts.
 		a.unseenSamples[i] += b.unseenSamples[i]
 	}
+	a.totalEWMAUnseenAvg = mergeEWMAUnseenAvg(
+		a.totalEWMAUnseenAvg,
+		a.totalInsertedElements,
+		b.totalEWMAUnseenAvg,
+		b.totalInsertedElements,
+	)
 	a.totalInsertedElements += b.totalInsertedElements
 
 	return nil

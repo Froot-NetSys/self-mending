@@ -71,6 +71,13 @@ func mergeSelfMendingCountMinSketchesSameSize(
 		)
 		a.unseenSamples[i] += b.unseenSamples[i]
 	}
+	a.totalEWMAUnseenAvg = mergeEWMAUnseenAvg(
+		a.totalEWMAUnseenAvg,
+		a.totalInsertedElements,
+		b.totalEWMAUnseenAvg,
+		b.totalInsertedElements,
+	)
+	a.totalInsertedElements += b.totalInsertedElements
 
 	return nil
 }
@@ -207,26 +214,6 @@ func validateMergeableSelfMendingSketches(a, b SelfMendingCountMinSketch) error 
 	}
 
 	return nil
-}
-
-func recomputeCountMinSketchNorms(s *CountMinSketch) {
-	l1Off := 3 * s.n
-	l2Off := l1Off + s.row
-
-	for r := 0; r < s.row; r++ {
-		rowBase := r * s.col
-
-		var l1 float64
-		var l2 float64
-		for c := 0; c < s.col; c++ {
-			v := s.pages[(rowBase+c)>>pageShift][(rowBase+c)&pageMask]
-			l1 += v
-			l2 += v * v
-		}
-
-		s.pages[(l1Off+r)>>pageShift][(l1Off+r)&pageMask] = l1
-		s.pages[(l2Off+r)>>pageShift][(l2Off+r)&pageMask] = l2
-	}
 }
 
 func mergeEWMAUnseenAvg(aAvg float64, aSamples uint64, bAvg float64, bSamples uint64) float64 {

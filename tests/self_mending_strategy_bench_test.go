@@ -17,7 +17,7 @@ const (
 	benchmarkStreamSize = 1 << 16
 	useZipfStream       = true
 
-	zipfS = 1.5
+	zipfS = 1.3
 	zipfV = 1.0
 
 	hashSeed   = uint64(0x10E568975F7EC963)
@@ -45,15 +45,18 @@ func makeBenchmarkStream() []string {
 			zipfV,
 			uint64(benchmarkSupport-1),
 		)
+
 		for i := range stream {
 			stream[i] = keys[int(zipf.Uint64())]
 		}
+
 		return stream
 	}
 
 	for i := range stream {
 		stream[i] = keys[rng.Intn(benchmarkSupport)]
 	}
+
 	return stream
 }
 
@@ -65,8 +68,11 @@ func streamName() string {
 }
 
 func BenchmarkSelfMendingStrategies(b *testing.B) {
-	if benchmarkSubSketches <= 0 {
-		b.Fatal("number of sub-sketches must be positive")
+	if benchmarkSubSketches < 2 {
+		b.Fatal("at least two sub-sketches are required")
+	}
+	if benchmarkSubSketches%2 != 0 {
+		b.Fatal("paired self-mending requires an even number of sub-sketches")
 	}
 	if benchmarkColumns%benchmarkSubSketches != 0 {
 		b.Fatal("columns must be divisible by the number of sub-sketches")
@@ -81,10 +87,11 @@ func BenchmarkSelfMendingStrategies(b *testing.B) {
 	stream := makeBenchmarkStream()
 	mask := len(stream) - 1
 	distribution := streamName()
+	subSketchName :=
+		"subsketches=" + strconv.Itoa(benchmarkSubSketches)
 
 	b.Run(
-		distribution+"/regular/subsketches="+
-			strconv.Itoa(benchmarkSubSketches),
+		distribution+"/regular/"+subSketchName,
 		func(b *testing.B) {
 			sketch, err :=
 				sm.NewSelfMeasuringCountMinSketchWithSubSketches(
@@ -113,37 +120,77 @@ func BenchmarkSelfMendingStrategies(b *testing.B) {
 			}
 
 			b.StopTimer()
-			unseenErrorSink = sketch.WeightedAvgUnseenError()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
 		},
 	)
 
-	b.Run(distribution+"/random-probe", func(b *testing.B) {
-		sketch, err :=
-			sm.NewRandomProbeSelfMendingCountMinSketch(
-				benchmarkRows,
-				benchmarkColumns,
-				hashSeed,
-				randomSeed,
-				globalMin,
-			)
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.Cleanup(func() {
-			_ = sketch.FreeCountSketch()
-		})
+	b.Run(
+		distribution+"/paired/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewPairedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
 
-		b.ReportAllocs()
-		b.ResetTimer()
+			b.ReportAllocs()
+			b.ResetTimer()
 
-		for i := 0; i < b.N; i++ {
-			sketch.SelfMendingCMProcessing(
-				stream[i&mask],
-				1,
-			)
-		}
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
 
-		b.StopTimer()
-		unseenErrorSink = sketch.AvgUnseenError()
-	})
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
+		distribution+"/random-probe",
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewRandomProbeSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					hashSeed,
+					randomSeed,
+					globalMin,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.AvgUnseenError()
+		},
+	)
 }

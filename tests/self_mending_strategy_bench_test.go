@@ -17,7 +17,7 @@ const (
 	benchmarkStreamSize = 1 << 16
 	useZipfStream       = true
 
-	zipfS = 1.3
+	zipfS = 1.5
 	zipfV = 1.0
 
 	hashSeed   = uint64(0x10E568975F7EC963)

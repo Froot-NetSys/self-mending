@@ -219,6 +219,70 @@ func TestAllocatorDropDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestAllocatorPoorTaskDrawsFromFreeCapacityNotJustRichTasks(t *testing.T) {
+	// Regression test: a poor task sitting at exactly MinResource must be
+	// able to grow using genuinely UNALLOCATED capacity (Capacity - Used),
+	// not only capacity reclaimed from a rich task. Before this was fixed,
+	// two tasks that both started at MinResource -- one rich, one poor --
+	// could never move at all: collectFromRich refuses to take a rich task
+	// below its own floor, so a rich task still sitting at exactly
+	// MinResource has nothing to give, and distributeToPoor only ever drew
+	// from what collectFromRich produced. With ample free capacity sitting
+	// idle (Capacity far above 2*MinResource here), the poor task must
+	// still grow.
+	a := NewAllocator(AllocatorConfig{
+		Capacity: 1000, MinResource: 10,
+		LowThreshold: 0.5, HighThreshold: 0.9,
+		InitStep: 20,
+	})
+	poor := &mockTask{id: "poor", accuracy: 0.1}
+	rich := &mockTask{id: "rich", accuracy: 0.99}
+	a.AddTask(poor)
+	a.AddTask(rich)
+	// Both sit at exactly MinResource -- rich has nothing to reclaim.
+	if poor.share != 10 || rich.share != 10 {
+		t.Fatalf("initial shares = poor:%d rich:%d, want both 10", poor.share, rich.share)
+	}
+
+	a.Reallocate()
+
+	if poor.share <= 10 {
+		t.Errorf("poor.share = %d after Reallocate, want > 10 (grown from free capacity)", poor.share)
+	}
+	// rich gave nothing (it had nothing to give), so it should be
+	// unaffected by this epoch.
+	if rich.share != 10 {
+		t.Errorf("rich.share = %d, want unchanged at 10 (it had nothing to reclaim)", rich.share)
+	}
+}
+
+func TestAllocatorUnusedFreeCapacityStaysUnallocated(t *testing.T) {
+	// If poor tasks don't want all the free capacity available, the
+	// leftover must NOT be force-assigned to the richest task -- it was
+	// never anyone's resource share to begin with.
+	a := NewAllocator(AllocatorConfig{
+		Capacity: 1000, MinResource: 10,
+		LowThreshold: 0.5, HighThreshold: 0.9,
+		InitStep: 5, // small step, so poor won't want much
+	})
+	poor := &mockTask{id: "poor", accuracy: 0.1}
+	rich := &mockTask{id: "rich", accuracy: 0.99}
+	a.AddTask(poor)
+	a.AddTask(rich)
+
+	a.Reallocate()
+
+	if got := poor.share + rich.share; got != a.Used() {
+		t.Errorf("poor.share+rich.share = %d, Used() = %d, want equal (all resource share is tracked)", got, a.Used())
+	}
+	if rich.share != 10 {
+		t.Errorf("rich.share = %d, want unchanged at 10 -- unused free capacity must not be dumped onto the richest task", rich.share)
+	}
+	if a.Used() >= a.cfg.Capacity {
+		t.Errorf("Used() = %d, Capacity = %d; want most capacity to remain genuinely free, not all silently assigned away", a.Used(), a.cfg.Capacity)
+	}
+}
+
 func TestAllocatorMiddleTasksUntouched(t *testing.T) {
 	a := NewAllocator(AllocatorConfig{Capacity: 100, MinResource: 10, LowThreshold: 0.5, HighThreshold: 0.9})
 	mid := &mockTask{id: "mid", accuracy: 0.7} // between the two thresholds

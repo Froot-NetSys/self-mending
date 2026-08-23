@@ -225,8 +225,38 @@ func (a *Allocator) Reallocate() (dropped []Task) {
 		}
 	}
 
-	pool := a.collectFromRich(richList)
-	a.distributeToPoor(poorList, pool)
+	// The pool poor tasks draw from is reclaimed-from-rich resources PLUS
+	// whatever capacity was never allocated to anyone in the first place
+	// (cfg.Capacity - a.used) -- without the latter, a task sitting exactly
+	// at MinResource can never act as a donor (collectFromRich refuses to
+	// take it below its own floor), so if every admitted task happens to
+	// still be at MinResource, nothing could ever move even with spare
+	// capacity sitting idle. The reference implementation models this same
+	// idea as a "dummy" task holding unallocated capacity
+	// (ThresholdGuaranteeAlgorithm2.dummyTaskRecord); this package tracks
+	// it as a plain quantity instead of a fake Task.
+	collected := a.collectFromRich(richList)
+	free := a.cfg.Capacity - a.used
+	if free < 0 {
+		free = 0
+	}
+	given := a.distributeToPoor(poorList, collected+free)
+
+	// Only refund the unused portion actually reclaimed FROM a rich task
+	// back to a donor -- unused free capacity was never anyone's to begin
+	// with, so it should simply stay unallocated rather than being forced
+	// onto whichever task happens to be richest. By convention, poor tasks
+	// are considered to draw from collected before free (an accounting
+	// convention -- distributeToPoor itself sees only one combined pool
+	// and does not literally track which unit came from which source), so
+	// what's left unrefunded is exactly what wasn't needed after collected
+	// alone would have covered given.
+	if refund := max(0, collected-given); refund > 0 {
+		if donor := a.largestHolder(); donor != nil {
+			donor.task.SetResourceShare(donor.task.ResourceShare() + refund)
+			a.used += refund
+		}
+	}
 
 	if a.cfg.DropAfterEpochs > 0 {
 		for _, id := range append([]string(nil), a.order...) {
@@ -256,14 +286,19 @@ func (a *Allocator) collectFromRich(richList []taskClass) int {
 	return pool
 }
 
-// distributeToPoor hands out pool to poor tasks in admission order, each up
-// to its own addition step. Any pool left over because poor tasks didn't
-// collectively want it all is returned to the current largest holder rather
-// than sitting idle.
-func (a *Allocator) distributeToPoor(poorList []taskClass, pool int) {
+// distributeToPoor hands out up to pool to poor tasks in admission order,
+// each up to its own addition step, and returns the total actually given
+// out (<= pool -- less than pool when poor tasks collectively didn't want
+// it all). It does not do anything with leftover itself; see Reallocate,
+// which knows -- and this function does not -- how much of pool was
+// reclaimed from a specific rich task versus genuinely unallocated
+// capacity, which determines whether unused leftover has anywhere to go
+// back to.
+func (a *Allocator) distributeToPoor(poorList []taskClass, pool int) int {
 	sort.Slice(poorList, func(i, j int) bool {
 		return poorList[i].rec.joinOrder < poorList[j].rec.joinOrder
 	})
+	given := 0
 	for _, c := range poorList {
 		if pool <= 0 {
 			break
@@ -272,11 +307,7 @@ func (a *Allocator) distributeToPoor(poorList []taskClass, pool int) {
 		c.rec.task.SetResourceShare(c.rec.task.ResourceShare() + give)
 		a.used += give
 		pool -= give
+		given += give
 	}
-	if pool > 0 {
-		if donor := a.largestHolder(); donor != nil {
-			donor.task.SetResourceShare(donor.task.ResourceShare() + pool)
-			a.used += pool
-		}
-	}
+	return given
 }

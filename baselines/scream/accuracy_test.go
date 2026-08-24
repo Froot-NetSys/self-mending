@@ -94,10 +94,53 @@ func TestEstimatePrecisionPerRowAnyFailingRowZeroesTheBound(t *testing.T) {
 }
 
 func TestTaskPrecision(t *testing.T) {
-	if got := TaskPrecision(nil); got != 0 {
-		t.Errorf("TaskPrecision(nil) = %v, want 0", got)
+	if got := TaskPrecision(nil); got != 1 {
+		t.Errorf("TaskPrecision(nil) = %v, want 1", got)
 	}
 	if got := TaskPrecision([]float64{1, 0.5, 0}); got != 0.5 {
 		t.Errorf("TaskPrecision = %v, want 0.5", got)
+	}
+}
+
+func TestEstimateHHPrecisionNoDetectionsIsPerfectPrecision(t *testing.T) {
+	s, _ := NewCountMinSketch(3, 128, testSeed)
+	if got := EstimateHHPrecision(s, nil, 50); got != 1 {
+		t.Fatalf("no-detection precision = %v, want 1", got)
+	}
+}
+
+func TestEstimateHHPrecisionEquation5RemovesDetectedHHMass(t *testing.T) {
+	s, err := NewCountMinSketch(3, 256, testSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		s.Add("elephant-a", 1)
+		s.Add("elephant-b", 1)
+	}
+	for i := 0; i < 10; i++ {
+		s.Add("mouse", 1)
+	}
+
+	eq4 := TaskPrecision([]float64{
+		EstimatePrecisionPerRow(s.Total(), float64(s.Cols()), s.RowEstimates("elephant-a"), 50),
+		EstimatePrecisionPerRow(s.Total(), float64(s.Cols()), s.RowEstimates("elephant-b"), 50),
+	})
+	eq5 := EstimateHHPrecision(s, []string{"elephant-a", "elephant-b"}, 50)
+	if eq5 <= eq4 {
+		t.Fatalf("Equation 5 precision = %v, want > Equation 4 precision = %v after removing detected-HH mass", eq5, eq4)
+	}
+}
+
+func TestEstimateHHPrecisionFiltersAndDeduplicatesCandidates(t *testing.T) {
+	s, _ := NewCountMinSketch(3, 128, testSeed)
+	for i := 0; i < 100; i++ {
+		s.Add("elephant", 1)
+	}
+	s.Add("mouse", 1)
+	want := EstimateHHPrecision(s, []string{"elephant"}, 50)
+	got := EstimateHHPrecision(s, []string{"mouse", "elephant", "elephant"}, 50)
+	if got != want {
+		t.Fatalf("filtered/deduplicated precision = %v, want %v", got, want)
 	}
 }

@@ -60,6 +60,12 @@ func (s *CountMinSketch) positions(key string, pos []int) {
 	}
 }
 
+func (s *CountMinSketch) keyPositions(key string) []int {
+	pos := make([]int, s.rows)
+	s.positions(key, pos)
+	return pos
+}
+
 // rowSeeds are per-row mixing constants (golden-ratio / splitmix / murmur
 // finalizer-style odd constants), same rationale as self-mending's rowMul:
 // distinct per-row multiplies keep rows independent instead of leaving the

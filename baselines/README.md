@@ -14,7 +14,7 @@ the root package.
 
 | Baseline | Category | Status |
 |---|---|---|
-| [`scream/`](scream/) | adjusting sketch size (cross-task accuracy-driven reallocation) | implemented |
+| [`scream/`](scream/) | adjusting sketch size (per-series SCREAM HH-precision feedback) | implemented |
 
 See each subdirectory's own README/doc.go for what it implements, what it
 simplifies relative to the original, and why.

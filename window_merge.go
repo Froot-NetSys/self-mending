@@ -1,6 +1,10 @@
 package self_mending
 
-import "github.com/prometheus/prometheus/model/labels"
+import (
+	"time"
+
+	"github.com/prometheus/prometheus/model/labels"
+)
 
 // MergedRange is the result of merging the windows of one series that overlap a
 // query range.
@@ -99,6 +103,10 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 // stats should use rangeStats, and callers that only want to score a few keys
 // over the range should use RangeEstimate -- neither builds a sketch.
 func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
+	return s.mergeRangeWithLatency(mint, maxt, nil)
+}
+
+func (s *WindowedSeries) mergeRangeWithLatency(mint, maxt int64, timing *queryLatencyRecorder) (MergedRange, bool) {
 	stats, ok := s.rangeStats(mint, maxt)
 	if !ok {
 		return MergedRange{}, false
@@ -114,7 +122,7 @@ func (s *WindowedSeries) mergeRange(mint, maxt int64) (MergedRange, bool) {
 	// degrade gracefully -- the exact Stats above still stand -- but we surface the
 	// error via MergeErr rather than swallowing it, so a real combine failure is
 	// not mistaken for "no sketch requested".
-	if sk, err := Merge(sketches); err == nil {
+	if sk, err := mergeWithLatency(sketches, timing); err == nil {
 		merged.Sketch = sk
 		merged.HasSketch = true
 	} else {
@@ -142,6 +150,10 @@ func rangeEstimateBreakEven(maxCol int) int { return maxCol / 4 }
 // The bool is false when no window overlaps the range or a contributing window
 // does not track heavy hitters.
 func (s *WindowedSeries) topK(k int, mint, maxt int64) ([]KeyCount, bool) {
+	return s.topKWithLatency(k, mint, maxt, nil)
+}
+
+func (s *WindowedSeries) topKWithLatency(k int, mint, maxt int64, timing *queryLatencyRecorder) ([]KeyCount, bool) {
 	wins := s.windowsOverlapping(mint, maxt)
 	if len(wins) == 0 {
 		return nil, false
@@ -166,19 +178,25 @@ func (s *WindowedSeries) topK(k int, mint, maxt int64) ([]KeyCount, bool) {
 	if len(cand) > rangeEstimateBreakEven(maxCol) {
 		// Enough keys that one merged sketch is cheaper to build than to walk every
 		// window per key. Build it, score, and free it.
-		merged, err := Merge(sketches)
+		merged, err := mergeWithLatency(sketches, timing)
 		if err != nil {
 			return nil, false
 		}
-		for key := range cand {
-			pairs = append(pairs, KeyCount{Key: key, Count: merged.EstimateString(key)})
-		}
+		_ = measurePhase(timing, phaseFinalComputation, func() error {
+			for key := range cand {
+				pairs = append(pairs, KeyCount{Key: key, Count: merged.EstimateString(key)})
+			}
+			return nil
+		})
 		_ = merged.FreeCountSketch()
 	} else {
 		// cand may be empty (covered range, nothing observed yet): pairs is then empty.
-		for key := range cand {
-			pairs = append(pairs, KeyCount{Key: key, Count: RangeEstimate(key, sketches)})
-		}
+		_ = measurePhase(timing, phaseFinalComputation, func() error {
+			for key := range cand {
+				pairs = append(pairs, KeyCount{Key: key, Count: RangeEstimate(key, sketches)})
+			}
+			return nil
+		})
 	}
 	return sortDescTopK(pairs, k), true
 }
@@ -222,6 +240,25 @@ func (ps *SelfMendingSketches) MergeRange(lset labels.Labels, mint, maxt int64) 
 	return s.windows.mergeRange(mint, maxt)
 }
 
+// MergeRangeWithLatency is MergeRange with optional query-scoped timing.
+// EndToEnd records only Total; Phases additionally records the internal merge
+// phases. Disabled is equivalent to MergeRange and performs no clock reads.
+func (ps *SelfMendingSketches) MergeRangeWithLatency(lset labels.Labels, mint, maxt int64, mode QueryLatencyMode) (MergedRange, QueryLatency, bool) {
+	r := newQueryLatencyRecorder(mode)
+	var started time.Time
+	if r != nil {
+		started = time.Now()
+	}
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return MergedRange{}, finishQueryLatency(r, started), false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	result, ok := s.windows.mergeRangeWithLatency(mint, maxt, r)
+	return result, finishQueryLatency(r, started), ok
+}
+
 // TopK returns the k most frequent keys of series lset over [mint, maxt],
 // highest count first. It uses the per-window heavy-hitter heaps to bound the
 // candidate set to O(HeavyHitters) keys per window and the merged sketch to rank
@@ -236,6 +273,32 @@ func (ps *SelfMendingSketches) TopK(lset labels.Labels, k int, mint, maxt int64)
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	return s.windows.topK(k, mint, maxt)
+}
+
+// TopKWithLatency is TopK with optional query-scoped timing. Phase mode
+// reports both any merge work and final candidate scoring.
+func (ps *SelfMendingSketches) TopKWithLatency(lset labels.Labels, k int, mint, maxt int64, mode QueryLatencyMode) ([]KeyCount, QueryLatency, bool) {
+	r := newQueryLatencyRecorder(mode)
+	var started time.Time
+	if r != nil {
+		started = time.Now()
+	}
+	s := ps.series.getByHash(lset.Hash(), lset)
+	if s == nil || s.windows == nil {
+		return nil, finishQueryLatency(r, started), false
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	result, ok := s.windows.topKWithLatency(k, mint, maxt, r)
+	return result, finishQueryLatency(r, started), ok
+}
+
+func finishQueryLatency(r *queryLatencyRecorder, started time.Time) QueryLatency {
+	if r == nil {
+		return QueryLatency{}
+	}
+	r.timings.Total = time.Since(started)
+	return r.timings
 }
 
 // TopKWithStats is TopK plus the range's exact stats (sample count, unseen error,

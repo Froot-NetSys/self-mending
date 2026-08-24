@@ -3,9 +3,14 @@ package self_mending
 import (
 	"errors"
 	"math"
+	"time"
 )
 
 func mergeCountMinSketches(a *CountMinSketch, b CountMinSketch) error {
+	return mergeCountMinSketchesWithLatency(a, b, nil)
+}
+
+func mergeCountMinSketchesWithLatency(a *CountMinSketch, b CountMinSketch, timing *queryLatencyRecorder) error {
 	if a == nil {
 		return errors.New("self_mending: CountMinSketch merge got nil destination")
 	}
@@ -16,25 +21,29 @@ func mergeCountMinSketches(a *CountMinSketch, b CountMinSketch) error {
 		return err
 	}
 
-	srcForDst, err := b.virtualExpandedColumnSources(a.col)
+	var srcForDst []int
+	err := measurePhase(timing, phaseVirtualExpand, func() error {
+		var err error
+		srcForDst, err = b.virtualExpandedColumnSources(a.col)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 
-	for row := 0; row < a.row; row++ {
-		aBase := row * a.col
-		bBase := row * b.col
-
-		for dstCol := 0; dstCol < a.col; dstCol++ {
-			srcCol := srcForDst[dstCol]
-
-			aIdx := aBase + dstCol
-			bIdx := bBase + srcCol
-
-			a.pages[aIdx>>pageShift][aIdx&pageMask] +=
-				b.pages[bIdx>>pageShift][bIdx&pageMask]
+	_ = measurePhase(timing, phaseCounterMerge, func() error {
+		for row := 0; row < a.row; row++ {
+			aBase := row * a.col
+			bBase := row * b.col
+			for dstCol := 0; dstCol < a.col; dstCol++ {
+				srcCol := srcForDst[dstCol]
+				aIdx := aBase + dstCol
+				bIdx := bBase + srcCol
+				a.pages[aIdx>>pageShift][aIdx&pageMask] += b.pages[bIdx>>pageShift][bIdx&pageMask]
+			}
 		}
-	}
+		return nil
+	})
 
 	if b.min_time < a.min_time {
 		a.min_time = b.min_time
@@ -50,6 +59,10 @@ func mergeSelfMendingCountMinSketches(
 	a *SelfMendingCountMinSketch,
 	b SelfMendingCountMinSketch,
 ) error {
+	return mergeSelfMendingCountMinSketchesWithLatency(a, b, nil)
+}
+
+func mergeSelfMendingCountMinSketchesWithLatency(a *SelfMendingCountMinSketch, b SelfMendingCountMinSketch, timing *queryLatencyRecorder) error {
 	if a == nil {
 		return errors.New("self_mending: SelfMending merge got nil destination")
 	}
@@ -58,7 +71,7 @@ func mergeSelfMendingCountMinSketches(
 	}
 
 	for i := range a.cm {
-		if err := mergeCountMinSketches(&a.cm[i], b.cm[i]); err != nil {
+		if err := mergeCountMinSketchesWithLatency(&a.cm[i], b.cm[i], timing); err != nil {
 			return err
 		}
 
@@ -88,6 +101,22 @@ func mergeSelfMendingCountMinSketches(
 }
 
 func EfficientMerge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
+	return efficientMergeWithLatency(sketches, nil)
+}
+
+// EfficientMergeWithLatency runs the virtual-expansion merge with optional
+// timing. Phase mode separates virtual mapping from counter addition.
+func EfficientMergeWithLatency(sketches []SelfMendingCountMinSketch, mode QueryLatencyMode) (SelfMendingCountMinSketch, QueryLatency, error) {
+	r := newQueryLatencyRecorder(mode)
+	var started time.Time
+	if r != nil {
+		started = time.Now()
+	}
+	merged, err := efficientMergeWithLatency(sketches, r)
+	return merged, finishQueryLatency(r, started), err
+}
+
+func efficientMergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatencyRecorder) (SelfMendingCountMinSketch, error) {
 	if len(sketches) == 0 {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
 	}
@@ -99,7 +128,12 @@ func EfficientMerge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSk
 		}
 	}
 
-	merged, err := newEmptySelfMendingCountMinSketchLike(widest)
+	var merged SelfMendingCountMinSketch
+	err := measurePhase(timing, phaseAccumulator, func() error {
+		var err error
+		merged, err = newEmptySelfMendingCountMinSketchLike(widest)
+		return err
+	})
 	if err != nil {
 		return SelfMendingCountMinSketch{}, err
 	}
@@ -115,7 +149,7 @@ func EfficientMerge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSk
 	}
 
 	for _, s := range sketches {
-		if err := mergeSelfMendingCountMinSketches(&merged, s); err != nil {
+		if err := mergeSelfMendingCountMinSketchesWithLatency(&merged, s, timing); err != nil {
 			_ = merged.FreeCountSketch()
 			return SelfMendingCountMinSketch{}, err
 		}

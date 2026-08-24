@@ -4,6 +4,40 @@ What it costs to answer a query that spans several tumbling windows of
 *different* widths, split into the individual phases the work is actually made
 of.
 
+## Enabling and disabling measurement from a caller
+
+Phase timing is opt-in and query-scoped. Production calls such as `Merge`,
+`EfficientMerge`, `MergeRange`, and `TopK` remain uninstrumented and do not read
+the clock. An evaluation harness can select one of three modes:
+
+| mode | result |
+|---|---|
+| `QueryLatencyDisabled` | no timing and no clock-read overhead |
+| `QueryLatencyEndToEnd` | only `QueryLatency.Total` |
+| `QueryLatencyPhases` | total plus applicable phase fields |
+
+For direct merge evaluation:
+
+```go
+merged, latency, err := self_mending.EfficientMergeWithLatency(
+    sketches,
+    self_mending.QueryLatencyPhases,
+)
+```
+
+For the public multi-window query path:
+
+```go
+result, latency, ok := index.MergeRangeWithLatency(
+    seriesLabels, mint, maxt,
+    self_mending.QueryLatencyEndToEnd, // switch to QueryLatencyPhases as needed
+)
+```
+
+`TopKWithLatency` additionally populates `FinalComputation` in phase mode.
+There is no process-global switch, so concurrent callers may independently
+choose E2E or phase-level measurement without interfering with one another.
+
 This is the measurement side of the evaluation plan's **Section 2 / Figure 2:
 Multi-Window Query Performance**. The plan asks for four numbers — total query
 latency, virtual-expansion cost, counter-merging cost, and final

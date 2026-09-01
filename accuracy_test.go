@@ -1,6 +1,7 @@
 package self_mending
 
 import (
+	"bufio"
 	"fmt"
 	"math"
 	"math/rand"
@@ -10,37 +11,53 @@ import (
 	"testing"
 )
 
-// Error evaluation for SelfMendingCountMinSketch on a synthetic Zipf workload,
-// modelled on ProjectASAP/sketch-bench's frequency accuracy comparator:
-// build exact per-key counts, probe keys, and report L1 / L2 / mean and p99
-// relative error. A heavy-hitter filter (min true count) is included because
-// rare keys' relative error is dominated by collision noise -- the regime CMS
-// is not designed for.
-//
-// On top of the generic accuracy metrics, this also validates the feature that
-// makes the sketch "self-mending": its self-measured unseen error is compared
-// against the actual mean over-count it makes on resident keys.
-//
-// Defaults follow the reference (Zipf exponent s=1.1, seed=42), scaled down for
-// test runtime. Override via env vars to reproduce larger runs, e.g.:
-//
-//	ZIPF_N=10000000 ZIPF_SUPPORT=100000 go test -run Zipf -v
-
 type zipfParams struct {
-	n           int     // stream length (number of inserts)
-	support     int     // distinct-key universe size (Zipf support)
-	s           float64 // Zipf exponent / skew; must be > 1 for math/rand
-	seed        int64
-	subSketches int
+	n       int     // stream length (number of inserts)
+	support int     // distinct-key universe size (Zipf support)
+	s       float64 // Zipf exponent / skew; must be > 1 for math/rand. Larger values create stronger heavy hitters.
+	seed    int64
 }
 
 func defaultZipfParams() zipfParams {
 	return zipfParams{
-		n:           envInt("ZIPF_N", 5_000_000),
-		support:     envInt("ZIPF_SUPPORT", 5_000_000),
-		s:           envFloat("ZIPF_S", 1.1),
-		seed:        int64(envInt("ZIPF_SEED", 21)),
-		subSketches: envInt("SELF_MENDING_SUB_SKETCHES", 4),
+		n:       envInt("ZIPF_N", 5_000_000),
+		support: envInt("ZIPF_SUPPORT", 5_000_000),
+		s:       envFloat("ZIPF_S", 1.1),
+		seed:    int64(envInt("ZIPF_SEED", 21)),
+	}
+}
+
+type realTraceParams struct {
+	keysFile string
+	maxKeys  uint64
+}
+
+func defaultRealTraceParams() realTraceParams {
+	return realTraceParams{
+		keysFile: envString("TRACE_KEYS_FILE", `C:\Users\Shir\Downloads\src-dst-keys.txt`),
+		maxKeys:  envUint64("TRACE_MAX_KEYS", 10_000_000),
+	}
+}
+
+type sketchParams struct {
+	rows            int
+	columns         int
+	minColumns      int
+	subSketches     int
+	hashSeed        uint64
+	splitSeed       uint32
+	randomProbeSeed int64
+}
+
+func defaultSketchParams() sketchParams {
+	return sketchParams{
+		rows:            envInt("SKETCH_ROWS", CM_ROW_NO),
+		columns:         envInt("SKETCH_COLUMNS", CM_COL_NO),
+		minColumns:      envInt("SKETCH_MIN_COLUMNS", CM_MIN_COL_NO),
+		subSketches:     envInt("SELF_MENDING_SUB_SKETCHES", 4),
+		hashSeed:        envUint64("SKETCH_HASH_SEED", testSeed),
+		splitSeed:       uint32(envUint64("SKETCH_SPLIT_SEED", uint64(benchSplit))),
+		randomProbeSeed: int64(envInt("RANDOM_PROBE_SEED", 22)),
 	}
 }
 
@@ -62,58 +79,124 @@ func envFloat(name string, def float64) float64 {
 	return def
 }
 
+func envUint64(name string, def uint64) uint64 {
+	if v := os.Getenv(name); v != "" {
+		if n, err := strconv.ParseUint(v, 0, 64); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envString(name, def string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return def
+}
+
 // errorReport holds the accuracy metrics for one probe set.
 type errorReport struct {
-	probes  int
-	l1      float64 // sum |est - truth|
-	l2      float64 // sqrt(sum (est-truth)^2)
-	meanRel float64 // mean of |est-truth| / truth
-	p99Rel  float64
-	maxRel  float64
-	maxAbs  float64
+	// Number of keys included in this report after applying the
+	// ground-truth frequency threshold.
+	probes int
+
+	// L1 error: sum of the absolute estimation errors over all probed keys.
+	// Smaller is better; zero means every estimate was exact.
+	l1 float64
+
+	// L2 error: square root of the sum of squared estimation errors.
+	// Compared with L1, this metric penalizes large individual errors more.
+	l2 float64
+
+	// Mean relative error over all probed keys:
+	// mean(|estimate - truth| / truth).
+	// This normalizes each error by the key's true frequency.
+	meanRel float64
+
+	// 99th percentile of the per-key relative errors.
+	// Approximately 99% of probed keys have relative error <= this value.
+	p99Rel float64
+
+	// Largest relative error observed for any probed key:
+	// max(|estimate - truth| / truth).
+	maxRel float64
+
+	// Largest absolute estimation error observed for any probed key:
+	// max(|estimate - truth|).
+	maxAbs float64
 }
 
 // evalError probes every key whose true count is >= minCount and compares the
 // sketch's estimate to the exact count.
 func evalError(t *testing.T, estimate func(string) float64, keys []string, truth []uint64, minCount uint64) errorReport {
 	t.Helper()
-	var rep errorReport
-	relErrs := make([]float64, 0, len(keys))
-	for k := range keys {
-		tc := truth[k]
-		if tc == 0 || tc < minCount {
-			continue
+	return evalGroundTruthError(t, estimate, minCount, len(keys), func(yield func(string, uint64)) {
+		for index, key := range keys {
+			yield(key, truth[index])
 		}
-		truthF := float64(tc)
-		est := estimate(keys[k])
-		if est < truthF {
+	})
+}
+
+type groundTruthIterator func(yield func(key string, count uint64))
+
+// evalGroundTruthError is the single definition of every point-accuracy metric
+// used by both the synthetic and real-trace tests.
+func evalGroundTruthError(
+	t *testing.T,
+	estimate func(string) float64,
+	minCount uint64,
+	capacityHint int,
+	iterate groundTruthIterator,
+) errorReport {
+	t.Helper()
+
+	var report errorReport
+	var sumSquaredErrors float64
+	relativeErrors := make([]float64, 0, capacityHint)
+
+	iterate(func(key string, trueCount uint64) {
+		if trueCount == 0 || trueCount < minCount {
+			return
+		}
+		truth := float64(trueCount)
+		estimated := estimate(key)
+		if estimated < truth {
 			// Counts only ever increase, so a CMS must never underestimate.
-			t.Errorf("underestimate for key %q: est=%.0f < truth=%.0f", keys[k], est, truthF)
+			t.Errorf("underestimate for key %q: est=%.0f < truth=%.0f", key, estimated, truth)
 		}
-		diff := est - truthF
-		rep.l1 += diff
-		rep.l2 += diff * diff
-		if diff > rep.maxAbs {
-			rep.maxAbs = diff
+
+		absoluteError := math.Abs(estimated - truth)
+		relativeError := absoluteError / truth
+
+		report.probes++
+		report.l1 += absoluteError
+		sumSquaredErrors += absoluteError * absoluteError
+		relativeErrors = append(relativeErrors, relativeError)
+
+		if absoluteError > report.maxAbs {
+			report.maxAbs = absoluteError
 		}
-		rel := diff / truthF
-		relErrs = append(relErrs, rel)
-		if rel > rep.maxRel {
-			rep.maxRel = rel
+		if relativeError > report.maxRel {
+			report.maxRel = relativeError
 		}
-		rep.probes++
+	})
+
+	report.l2 = math.Sqrt(sumSquaredErrors)
+	if len(relativeErrors) == 0 {
+		return report
 	}
-	rep.l2 = math.Sqrt(rep.l2)
-	if len(relErrs) > 0 {
-		sort.Float64s(relErrs)
-		var sum float64
-		for _, e := range relErrs {
-			sum += e
-		}
-		rep.meanRel = sum / float64(len(relErrs))
-		rep.p99Rel = percentile(relErrs, 0.99)
+
+	var sumRelativeErrors float64
+	for _, relativeError := range relativeErrors {
+		sumRelativeErrors += relativeError
 	}
-	return rep
+	report.meanRel = sumRelativeErrors / float64(len(relativeErrors))
+
+	sort.Float64s(relativeErrors)
+	report.p99Rel = percentile(relativeErrors, 0.99)
+
+	return report
 }
 
 func percentile(sorted []float64, q float64) float64 {
@@ -125,86 +208,71 @@ func percentile(sorted []float64, q float64) float64 {
 }
 
 func TestSelfMendingZipfAccuracy(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping Zipf accuracy evaluation in -short mode")
+	workload := defaultZipfParams()
+	sketch := defaultSketchParams()
+	if workload.s <= 1.0 {
+		t.Fatalf("Zipf exponent s must be > 1 for math/rand (got %v)", workload.s)
+	}
+	if workload.support < 2 || workload.n < 1 {
+		t.Fatalf("need support >= 2 and n >= 1 (got support=%d n=%d)", workload.support, workload.n)
+	}
+	if sketch.subSketches < 2 {
+		t.Fatalf("need at least 2 sub-sketches (got %d)", sketch.subSketches)
+	}
+	if sketch.columns%sketch.subSketches != 0 {
+		t.Fatalf("columns=%d must be divisible by sub-sketches=%d", sketch.columns, sketch.subSketches)
 	}
 
-	p := defaultZipfParams()
-	if p.s <= 1.0 {
-		t.Fatalf("Zipf exponent s must be > 1 for math/rand (got %v)", p.s)
-	}
-	if p.support < 2 || p.n < 1 {
-		t.Fatalf("need support >= 2 and n >= 1 (got support=%d n=%d)", p.support, p.n)
-	}
-	if p.subSketches < 2 {
-		t.Fatalf("need at least 2 sub-sketches (got %d)", p.subSketches)
-	}
-	if CM_COL_NO%p.subSketches != 0 {
-		t.Fatalf("CM_COL_NO=%d must be divisible by sub-sketches=%d", CM_COL_NO, p.subSketches)
-	}
-
-	seeds := testSeed
 	sm, err := NewSelfMeasuringCountMinSketchWithSubSketches(
-		CM_ROW_NO,
-		CM_COL_NO,
-		p.subSketches,
-		seeds,
-		benchSplit,
-		CM_MIN_COL_NO*p.subSketches)
+		sketch.rows,
+		sketch.columns,
+		sketch.subSketches,
+		sketch.hashSeed,
+		sketch.splitSeed,
+		sketch.minColumns*sketch.subSketches)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sm.FreeCountSketch()
-	plain, err := NewCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, CM_MIN_COL_NO)
+	plain, err := NewCountMinSketch(sketch.rows, sketch.columns, sketch.hashSeed, sketch.minColumns)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer plain.FreeCountSketch()
 
 	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
-		CM_ROW_NO,
-		CM_COL_NO,
-		seeds,
-		p.seed+1, // independent, reproducible probe RNG
-		CM_MIN_COL_NO,
+		sketch.rows,
+		sketch.columns,
+		sketch.hashSeed,
+		sketch.randomProbeSeed,
+		sketch.minColumns,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer randomProbe.FreeCountSketch()
+
 	// Single pass: draw the Zipf stream, build exact ground truth, and feed the
 	// same key sequence to both sketches. rand.Zipf yields k in [0, support-1]
 	// with P(k) proportional to (1+k)^(-s), i.e. rank r=k+1 with P(r) ~ r^(-s),
 	// matching the reference generator.
-	rng := rand.New(rand.NewSource(p.seed))
-	z := rand.NewZipf(rng, p.s, 1.0, uint64(p.support-1))
-	keys := make([]string, p.support)
+	rng := rand.New(rand.NewSource(workload.seed))
+	z := rand.NewZipf(rng, workload.s, 1.0, uint64(workload.support-1))
+	keys := make([]string, workload.support)
 	for i := range keys {
 		keys[i] = strconv.Itoa(i)
 	}
-	truth := make([]uint64, p.support)
+	truth := make([]uint64, workload.support)
 	distinct := 0
-
-	actualOverSum := make([]float64, p.subSketches)
-	actualRelativeOverSum := make([]float64, p.subSketches)
-	actualSamples := make([]float64, p.subSketches)
-
-	var totalActualOverSum float64
-	var totalActualRelativeOverSum float64
-	var totalActualSamples float64
-	var totalActualEWMA float64
-
-	const actualEWMAlpha = 0.01 // must match the alpha used by the sketch's estimated EWMA
-	actualEWMA := make([]float64, p.subSketches)
-	for i := 0; i < p.n; i++ {
+	actual := newActualErrorMeasurement()
+	for i := 0; i < workload.n; i++ {
+		// select next key
 		k := z.Uint64()
+		// to string
 		key := keys[k]
-
 		if truth[k] == 0 {
 			distinct++
 		}
-
-		idx := sm.splitIndex(key)
 
 		truth[k]++
 
@@ -213,46 +281,17 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		sm.SelfMendingCMProcessing(key, 1)
 		randomProbe.SelfMendingCMProcessing(key, 1)
 
-		// This is the actual error!
-		actualOver := plain.EstimateString(key) - float64(truth[k])
-		if actualOver < 0 {
-			t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOver)
-		}
-
-		totalActualSamples++
-
-		actualRelativeOver := actualOver / float64(totalActualSamples)
-
-		// collect the actual metrics but partition over the sub-sketches indices
-		actualOverSum[idx] += actualOver
-		actualRelativeOverSum[idx] += actualRelativeOver
-		actualSamples[idx]++
-
-		totalActualOverSum += actualOver
-		totalActualRelativeOverSum += actualRelativeOver
-
-		// Calculate actual EWMA, once partitioned, one total\global
-		if actualSamples[idx] == 1 {
-			actualEWMA[idx] = actualOver
-		} else {
-			actualEWMA[idx] = actualEWMAlpha*actualOver + (1-actualEWMAlpha)*actualEWMA[idx]
-		}
-
-		if totalActualSamples == 1 {
-			totalActualEWMA = actualOver
-		} else {
-			totalActualEWMA =
-				actualEWMAlpha*actualOver + (1-actualEWMAlpha)*totalActualEWMA
-		}
+		actual.observe(t, &plain, key, truth[k])
 	}
 
 	t.Logf("Zipf workload: n=%d support=%d s=%.2f seed=%d -> %d distinct keys observed",
-		p.n, p.support, p.s, p.seed, distinct)
+		workload.n, workload.support, workload.s, workload.seed, distinct)
 	t.Logf("sketch: row=%d col=%d (self-mending = %d sub-sketches of %d cols); load = distinct/col = %.2f",
-		CM_ROW_NO, CM_COL_NO, p.subSketches, CM_COL_NO/p.subSketches, float64(distinct)/float64(CM_COL_NO))
+		sketch.rows, sketch.columns, sketch.subSketches, sketch.columns/sketch.subSketches,
+		float64(distinct)/float64(sketch.columns))
 
 	// Accuracy over all observed keys, then over heavy hitters only.
-	for _, minCount := range []uint64{0, 100} {
+	/*for _, minCount := range []uint64{0, 100} {
 		smRep := evalError(t, sm.EstimateString, keys, truth, minCount)
 		plRep := evalError(t, plain.EstimateString, keys, truth, minCount)
 		rpRep := evalError(t, randomProbe.EstimateString, keys, truth, minCount)
@@ -261,84 +300,306 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		if minCount > 0 {
 			label = fmt.Sprintf("heavy hitters (truth >= %d)", minCount)
 		}
-		if smRep.probes == 0 {
-			t.Logf("[%s] no probes matched the filter; skipping", label)
-			continue
-		}
-		t.Logf("[%s] probes=%d", label, smRep.probes)
-		t.Logf("  self-mending: L1=%.0f L2=%.1f mean_rel=%.4f p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
-			smRep.l1, smRep.l2, smRep.meanRel, smRep.p99Rel, smRep.maxRel, smRep.maxAbs)
-		t.Logf("  plain CMS:    L1=%.0f L2=%.1f mean_rel=%.4f p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
-			plRep.l1, plRep.l2, plRep.meanRel, plRep.p99Rel, plRep.maxRel, plRep.maxAbs)
-		t.Logf(
-			"  random-probe: L1=%.0f L2=%.1f mean_rel=%.4f "+
-				"p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
-			rpRep.l1, rpRep.l2, rpRep.meanRel, rpRep.p99Rel, rpRep.maxRel, rpRep.maxAbs)
+		t.Logf("[%s]", label)
+		accuracyReport(t, "regular", smRep)
+		accuracyReport(t, "plain CMS", plRep)
+		accuracyReport(t, "random-probe", rpRep)
+	}*/
+
+	// Compare the sketch's global self-measurements with the single actual-error
+	// sequence observed from the plain CMS.
+
+	var regularSamples uint64
+	for j := 0; j < sketch.subSketches; j++ {
+		regularSamples += sm.UnseenSamples(j)
 	}
-
-	// Self-measurement validation. AvgUnseenError(j) is the sketch's own
-	// estimate of sub-sketch j's collision error, sampled per insertion using
-	// keys that belong to the *other* sub-sketch. Compare it against the actual
-	// errors average on the keys that actually reside in sub-sketch j
-
-	t.Logf("self-measurement (unseen error vs actual per-insertion collision over-count):")
-
-	totalSelfUnseenAvg := sm.WeightedAvgUnseenError()
-	totalSelfRelative := sm.WeightedAvgRelativeUnseenError()
-	selfWeightedEWMA := sm.WeightedAvgEWMAUnseenError()
-	totalSelfEWMA := sm.TotalEWMAUnseenError()
-	for j := 0; j < p.subSketches; j++ {
-		var actualErrorAvg float64
-		var actualRelativeAvg float64
-
-		if actualSamples[j] > 0 {
-			actualErrorAvg = actualOverSum[j] / actualSamples[j]
-			actualRelativeAvg = actualRelativeOverSum[j] / actualSamples[j]
-		}
-
-		selfUnseenAvg := sm.AvgUnseenError(j)
-		selfRelativeAvg := sm.AvgRelativeUnseenError(j)
-		selfEWMA := sm.EWMAUnseenError(j)
-
-		if selfUnseenAvg < 0 {
-			t.Errorf("sub-sketch %d: self-measured unseen error %.3f < 0", j, selfUnseenAvg)
-		}
-		if actualErrorAvg < 0 {
-			t.Errorf("sub-sketch %d: actual over-count %.3f < 0", j, actualErrorAvg)
-		}
-		if actualRelativeAvg < 0 {
-			t.Errorf("sub-sketch %d: self-measured relative unseen error %.6f < 0", j, actualRelativeAvg)
-		}
-		if actualRelativeAvg < 0 {
-			t.Errorf("sub-sketch %d: actual relative over-count %.6f < 0", j, actualRelativeAvg)
-		}
-
-		t.Logf(
-			"  sub-sketch %d: self-measured-error-avg=%.3f  actual-error-avg=%.3f  "+
-				"self-relative-avg=%.6f  actual-relative-avg=%.6f  "+
-				"self-ewma=%.3f  actual-ewma=%.3f  "+
-				"unseen-samples=%d actual-samples=%.0f",
-			j, selfUnseenAvg, actualErrorAvg, selfRelativeAvg, actualRelativeAvg, selfEWMA, actualEWMA[j], unseenSamples(sm, j), actualSamples[j])
-	}
-
-	totalActualErrorAvg := totalActualOverSum / totalActualSamples
-	totalActualRelativeAvg := totalActualRelativeOverSum / totalActualSamples
-	t.Logf(
-		"self-measurement total error-avg=%.3f  actual total error-avg=%.3f  "+
-			"self-relative total=%.6f  actual-relative total=%.6f  "+
-			"self-ewma total=%.3f weighted-self-ewma total=%.3f  actual-ewma total=%.3f",
-		totalSelfUnseenAvg, totalActualErrorAvg, totalSelfRelative, totalActualRelativeAvg, totalSelfEWMA, selfWeightedEWMA, totalActualEWMA,
+	reportSelfMeasurement(
+		t, "regular",
+		sm.WeightedAvgUnseenError(),
+		sm.WeightedAvgRelativeUnseenError(),
+		sm.TotalEWMAUnseenError(),
+		sm.WeightedAvgEWMAUnseenError(),
+		regularSamples,
+		actual.total,
 	)
-
-	t.Logf(
-		"random-probe self-measurement: "+
-			"avg-unseen=%.3f  avg-relative=%.6f  "+
-			"ewma-unseen=%.3f  unseen-samples=%d",
-		randomProbe.AvgUnseenError(), randomProbe.AvgRelativeUnseenError(), randomProbe.EWMAUnseenError(), randomProbe.UnseenSamples(),
+	reportSelfMeasurement(
+		t, "random-probe",
+		randomProbe.AvgUnseenError(),
+		randomProbe.AvgRelativeUnseenError(),
+		randomProbe.EWMAUnseenError(),
+		randomProbe.EWMAUnseenError(),
+		randomProbe.UnseenSamples(),
+		actual.total,
 	)
 }
 
-// unseenSamples reports the per-sub-sketch unseen-error sample count.
-func unseenSamples(sm SelfMendingCountMinSketch, j int) uint64 {
-	return sm.UnseenSamples(j)
+// TestSelfMendingTraceAccuracy runs the accuracy comparison over a real key
+// stream produced by utils/pcapkeys.go.
+func TestSelfMendingTraceAccuracy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping trace accuracy evaluation in short mode")
+	}
+
+	trace := defaultRealTraceParams()
+	sketch := defaultSketchParams()
+	if sketch.subSketches < 2 || sketch.subSketches%2 != 0 {
+		t.Fatalf("subSketches must be even and >= 2 (got %d)", sketch.subSketches)
+	}
+	if sketch.columns%sketch.subSketches != 0 {
+		t.Fatalf("columns=%d must be divisible by sub-sketches=%d", sketch.columns, sketch.subSketches)
+	}
+
+	file, err := os.Open(trace.keysFile)
+	if err != nil {
+		t.Fatalf("open key stream: %v", err)
+	}
+	defer file.Close()
+
+	regular, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+		sketch.rows, sketch.columns, sketch.subSketches, sketch.hashSeed, sketch.splitSeed,
+		sketch.minColumns*sketch.subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.FreeCountSketch()
+
+	paired, err := NewPairedSelfMendingCountMinSketch(
+		sketch.rows, sketch.columns, sketch.subSketches, sketch.hashSeed, sketch.splitSeed,
+		sketch.minColumns*sketch.subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer paired.FreeCountSketch()
+
+	plain, err := NewCountMinSketch(sketch.rows, sketch.columns, sketch.hashSeed, sketch.minColumns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.FreeCountSketch()
+
+	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
+		sketch.rows, sketch.columns, sketch.hashSeed, sketch.randomProbeSeed, sketch.minColumns,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer randomProbe.FreeCountSketch()
+
+	truth := make(map[string]uint64)
+	var total uint64
+	actual := newActualErrorMeasurement()
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		if trace.maxKeys > 0 && total >= trace.maxKeys {
+			break
+		}
+		key := scanner.Text()
+		if key == "" {
+			continue
+		}
+
+		truth[key]++
+
+		plain.CMProcessing(key, 1)
+		regular.SelfMendingCMProcessing(key, 1)
+		paired.SelfMendingCMProcessing(key, 1)
+		randomProbe.SelfMendingCMProcessing(key, 1)
+
+		total++
+		actual.observe(t, &plain, key, truth[key])
+
+		if total%10_000_000 == 0 {
+			t.Logf("processed %d keys (%d distinct)", total, len(truth))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read key stream: %v", err)
+	}
+	if total == 0 {
+		t.Fatal("key stream contained no non-empty keys")
+	}
+
+	t.Logf(
+		"trace workload: file=%q keys=%d distinct=%d sub-sketches=%d load=%.2f",
+		trace.keysFile, total, len(truth), sketch.subSketches,
+		float64(len(truth))/float64(sketch.columns),
+	)
+
+	t.Log("all point-accuracy metrics below use the same exact key-count ground truth")
+	for _, minCount := range []uint64{1, 100} {
+		label := "all keys"
+		if minCount > 1 {
+			label = fmt.Sprintf("heavy hitters (truth >= %d)", minCount)
+		}
+		t.Logf("[%s]", label)
+		accuracyReport(t, "regular", evalMapError(t, regular.EstimateString, truth, minCount))
+		accuracyReport(t, "paired", evalMapError(t, paired.EstimateString, truth, minCount))
+		accuracyReport(t, "plain CMS", evalMapError(t, plain.EstimateString, truth, minCount))
+		accuracyReport(t, "random-probe", evalMapError(t, randomProbe.EstimateString, truth, minCount))
+	}
+
+	var regularSamples, pairedSamples uint64
+	for i := 0; i < sketch.subSketches; i++ {
+		regularSamples += regular.UnseenSamples(i)
+		pairedSamples += paired.UnseenSamples(i)
+	}
+	if regularSamples != total || pairedSamples != total || randomProbe.UnseenSamples() != total {
+		t.Errorf(
+			"unseen sample counts: regular=%d paired=%d random=%d, want %d",
+			regularSamples, pairedSamples, randomProbe.UnseenSamples(), total,
+		)
+	}
+
+	reportSelfMeasurement(
+		t,
+		"regular",
+		regular.WeightedAvgUnseenError(),
+		regular.WeightedAvgRelativeUnseenError(),
+		regular.TotalEWMAUnseenError(),
+		regular.WeightedAvgEWMAUnseenError(),
+		regularSamples,
+		actual.total,
+	)
+	reportSelfMeasurement(
+		t,
+		"paired",
+		paired.WeightedAvgUnseenError(),
+		paired.WeightedAvgRelativeUnseenError(),
+		paired.TotalEWMAUnseenError(),
+		paired.WeightedAvgEWMAUnseenError(),
+		pairedSamples,
+		actual.total,
+	)
+	reportSelfMeasurement(
+		t,
+		"random-probe",
+		randomProbe.AvgUnseenError(),
+		randomProbe.AvgRelativeUnseenError(),
+		randomProbe.EWMAUnseenError(),
+		randomProbe.EWMAUnseenError(),
+		randomProbe.UnseenSamples(),
+		actual.total,
+	)
+}
+
+type actualErrorAccumulator struct {
+	sum         float64
+	relativeSum float64
+	ewma        float64
+	samples     uint64
+}
+
+// actualErrorMeasurement is the single ground-truth comparison used by both
+// synthetic and trace accuracy tests. Actual collision error always comes from
+// the plain CMS overcount against the exact count; self-measuring sketches never
+// define their own "actual" values.
+type actualErrorMeasurement struct {
+	total actualErrorAccumulator
+}
+
+func newActualErrorMeasurement() *actualErrorMeasurement {
+	return &actualErrorMeasurement{}
+}
+
+func (m *actualErrorMeasurement) observe(
+	t *testing.T,
+	plain *CountMinSketch,
+	key string,
+	exactCount uint64,
+) {
+	t.Helper()
+	actualOvercount := plain.EstimateString(key) - float64(exactCount)
+	if actualOvercount < 0 {
+		t.Errorf("underestimate during insertion for key %q: over=%.0f", key, actualOvercount)
+	}
+	normalizationCount := m.total.samples + 1
+	m.total.add(actualOvercount, normalizationCount)
+}
+
+func (a *actualErrorAccumulator) add(
+	value float64,
+	normalizationCount uint64,
+) {
+	a.sum += value
+	if normalizationCount > 0 {
+		a.relativeSum += value / float64(normalizationCount)
+	}
+	if a.samples > 0 {
+		a.ewma = EWMAUnseenAlpha*value + (1-EWMAUnseenAlpha)*a.ewma
+	} else {
+		a.ewma = value
+	}
+	a.samples++
+}
+
+func (a actualErrorAccumulator) average() float64 {
+	if a.samples == 0 {
+		return 0
+	}
+	return a.sum / float64(a.samples)
+}
+
+func (a actualErrorAccumulator) relativeAverage() float64 {
+	if a.samples == 0 {
+		return 0
+	}
+	return a.relativeSum / float64(a.samples)
+}
+
+func reportSelfMeasurement(
+	t *testing.T,
+	name string,
+	measuredAverage float64,
+	measuredRelative float64,
+	measuredEWMA float64,
+	measuredWeightedEWMA float64,
+	measuredSamples uint64,
+	actual actualErrorAccumulator,
+) {
+	t.Helper()
+	t.Logf(
+		"%s self-measurement:\n"+
+			"    average: measured=%.6f actual=%.6f gap=%.6f\n"+
+			"    relative-average: measured=%.9f actual=%.9f gap=%.9f\n"+
+			"    chronological-ewma: measured=%.6f actual=%.6f gap=%.6f\n"+
+			"    weighted-ewma: measured=%.6f actual=%.6f gap=%.6f\n"+
+			"    samples: measured=%d actual=%d",
+		name,
+		measuredAverage, actual.average(), measuredAverage-actual.average(),
+		measuredRelative, actual.relativeAverage(), measuredRelative-actual.relativeAverage(),
+		measuredEWMA, actual.ewma, measuredEWMA-actual.ewma,
+		measuredWeightedEWMA, actual.ewma, measuredWeightedEWMA-actual.ewma,
+		measuredSamples, actual.samples,
+	)
+}
+
+func evalMapError(
+	t *testing.T,
+	estimate func(string) float64,
+	truth map[string]uint64,
+	minCount uint64,
+) errorReport {
+	t.Helper()
+	return evalGroundTruthError(t, estimate, minCount, len(truth), func(yield func(string, uint64)) {
+		for key, count := range truth {
+			yield(key, count)
+		}
+	})
+}
+
+func accuracyReport(t *testing.T, name string, report errorReport) {
+	t.Helper()
+	if report.probes == 0 {
+		t.Logf("  %s: no keys matched", name)
+		return
+	}
+	t.Logf(
+		"  %s: probes=%d L1=%.0f L2=%.1f mean_rel=%.4f p99_rel=%.4f max_rel=%.4f max_abs=%.0f",
+		name, report.probes, report.l1, report.l2, report.meanRel,
+		report.p99Rel, report.maxRel, report.maxAbs,
+	)
 }

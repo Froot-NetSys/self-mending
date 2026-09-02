@@ -201,15 +201,10 @@ func (s *PairedSelfMendingCountMinSketch) recordUnseenError(
 	s.unseenSum[partnerIndex] += unseenError
 	s.unseenSamples[partnerIndex]++
 
-	if s.unseenSamples[partnerIndex] == 1 {
-		s.ewmaUnseenAvg[partnerIndex] =
-			unseenError
-	} else {
-		s.ewmaUnseenAvg[partnerIndex] =
-			EWMAUnseenAlpha*unseenError +
-				(1-EWMAUnseenAlpha)*
-					s.ewmaUnseenAvg[partnerIndex]
-	}
+	s.ewmaUnseenAvg[partnerIndex] =
+		EWMAUnseenAlpha*unseenError +
+			(1-EWMAUnseenAlpha)*
+				s.ewmaUnseenAvg[partnerIndex]
 
 	s.totalEWMAUnseenAvg =
 		EWMAUnseenAlpha*unseenError +

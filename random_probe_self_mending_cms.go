@@ -87,12 +87,19 @@ func (s *RandomProbeSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	probePositions := probeBuf[:s.row]
 	s.randomProbePositions(actualPositions, probePositions)
 
+	// Match the regular self-mending timing: apply the arriving update and
+	// advance the total before recording this arrival's unseen-error sample.
+	// Every probe column differs from the key's actual column in the same row,
+	// so this insertion cannot change the sampled counters.
+	s.cm.cmProcessingAtPositions(actualPositions, delta)
+	s.insertedElements++
+
 	// For nonnegative CMS counters, estimate() returns the minimum counter
 	// among the supplied row positions.
 	unseenError := s.cm.estimate(probePositions)
 
-	// Normalize against the number of elements already represented by the CMS.
-	// The arriving element is not included because it has not been inserted yet.
+	// Normalize against the total after including the arriving element, matching
+	// the regular self-mending implementation.
 	relativeUnseenError := 0.0
 	if s.insertedElements > 0 {
 		relativeUnseenError =
@@ -103,18 +110,11 @@ func (s *RandomProbeSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	s.relativeUnseenSum += relativeUnseenError
 	s.unseenSamples++
 
-	if s.unseenSamples == 1 {
-		s.ewmaUnseenAvg = unseenError
-	} else {
-		s.ewmaUnseenAvg =
-			EWMAUnseenAlpha*unseenError +
-				(1-EWMAUnseenAlpha)*s.ewmaUnseenAvg
-	}
-
-	// Insert only after measuring, so the arriving update cannot influence
-	// its own unseen-error observation.
-	s.cm.cmProcessingAtPositions(actualPositions, delta)
-	s.insertedElements++
+	// Use the regular self-mending global EWMA recurrence, including on the
+	// first sample. Its initial value is zero.
+	s.ewmaUnseenAvg =
+		EWMAUnseenAlpha*unseenError +
+			(1-EWMAUnseenAlpha)*s.ewmaUnseenAvg
 }
 
 func (s *RandomProbeSelfMendingCountMinSketch) EstimateString(

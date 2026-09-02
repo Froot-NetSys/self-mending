@@ -151,6 +151,15 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	if got := s.AvgUnseenErrorCMS2(); got != 3 {
 		t.Errorf("avg unseen error cms2 = %v, want 3", got)
 	}
+	wantEWMA := 0.0
+	for i := 0; i < 2; i++ {
+		wantEWMA =
+			EWMAUnseenAlpha*3 +
+				(1-EWMAUnseenAlpha)*wantEWMA
+	}
+	if got := s.EWMAUnseenError(cms2); got != wantEWMA {
+		t.Errorf("EWMA unseen error cms2 = %v, want zero-initialized %v", got, wantEWMA)
+	}
 	if got := s.UnseenSamplesCMS1(); got != 3 {
 		t.Errorf("unseen samples cms1 = %d, want 3", got)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"time"
 )
 
 // mergeCountMinSketchesSameSize adds b into a in place.
@@ -82,13 +83,34 @@ func mergeSelfMendingCountMinSketchesSameSize(
 	return nil
 }
 func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error) {
+	return mergeWithLatency(sketches, nil)
+}
+
+// MergeWithLatency runs the physical merge with optional end-to-end or
+// phase-level timing. Disabled preserves Merge's no-clock-read fast path.
+func MergeWithLatency(sketches []SelfMendingCountMinSketch, mode QueryLatencyMode) (SelfMendingCountMinSketch, QueryLatency, error) {
+	r := newQueryLatencyRecorder(mode)
+	var started time.Time
+	if r != nil {
+		started = time.Now()
+	}
+	merged, err := mergeWithLatency(sketches, r)
+	return merged, finishQueryLatency(r, started), err
+}
+
+func mergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatencyRecorder) (SelfMendingCountMinSketch, error) {
 	if len(sketches) == 0 {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
 	}
 
 	clones := make([]SelfMendingCountMinSketch, len(sketches))
 	for i := range sketches {
-		clone, err := sketches[i].Clone()
+		var clone SelfMendingCountMinSketch
+		err := measurePhase(timing, phaseClone, func() error {
+			var err error
+			clone, err = sketches[i].Clone()
+			return err
+		})
 		if err != nil {
 			freeSelfMendingSketchList(clones[:i])
 			return SelfMendingCountMinSketch{}, err
@@ -104,14 +126,21 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 	for i := range clones {
 		curSubCol := clones[i].SubSketchCol()
 		if curSubCol < targetSubCol {
-			if err := clones[i].Expand(targetSubCol - curSubCol); err != nil {
+			if err := measurePhase(timing, phasePhysicalExpand, func() error {
+				return clones[i].Expand(targetSubCol - curSubCol)
+			}); err != nil {
 				freeSelfMendingSketchList(clones)
 				return SelfMendingCountMinSketch{}, err
 			}
 		}
 	}
 
-	merged, err := newEmptySelfMendingCountMinSketchLike(clones[0])
+	var merged SelfMendingCountMinSketch
+	err := measurePhase(timing, phaseAccumulator, func() error {
+		var err error
+		merged, err = newEmptySelfMendingCountMinSketchLike(clones[0])
+		return err
+	})
 	if err != nil {
 		freeSelfMendingSketchList(clones)
 		return SelfMendingCountMinSketch{}, err
@@ -128,7 +157,9 @@ func Merge(sketches []SelfMendingCountMinSketch) (SelfMendingCountMinSketch, err
 	}
 
 	for i := range clones {
-		if err := mergeSelfMendingCountMinSketchesSameSize(&merged, clones[i]); err != nil {
+		if err := measurePhase(timing, phaseCounterMerge, func() error {
+			return mergeSelfMendingCountMinSketchesSameSize(&merged, clones[i])
+		}); err != nil {
 			_ = merged.FreeCountSketch()
 			freeSelfMendingSketchList(clones)
 			return SelfMendingCountMinSketch{}, err

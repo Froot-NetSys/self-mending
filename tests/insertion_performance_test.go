@@ -11,10 +11,10 @@ import (
 const (
 	benchmarkRows        = 5
 	benchmarkColumns     = 4096
-	benchmarkSubSketches = 2
+	benchmarkSubSketches = 4
 
-	benchmarkSupport    = 1 << 16
-	benchmarkStreamSize = 1 << 16
+	benchmarkSupport    = 1 << 19
+	benchmarkStreamSize = 1 << 22
 	useZipfStream       = true
 
 	zipfS = 1.5
@@ -130,6 +130,41 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 		func(b *testing.B) {
 			sketch, err :=
 				sm.NewPairedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
+		distribution+"/cyclic-interleaved/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewCyclicInterleavedSelfMendingCountMinSketch(
 					benchmarkRows,
 					benchmarkColumns,
 					benchmarkSubSketches,

@@ -13,8 +13,10 @@ type PairedSelfMendingCountMinSketch struct {
 	subCol         int
 	numSubSketches int
 	splitSeed      uint32
+	lanesPerGroup  int
+	probeMode      selfMendingProbeMode
 
-	pairs []*PairedCountMinSketch
+	groups []*PairedCountMinSketch
 
 	unseenSum         []float64
 	unseenSamples     []uint64
@@ -26,10 +28,73 @@ type PairedSelfMendingCountMinSketch struct {
 	totalEWMAUnseenAvg    float64
 }
 
+type selfMendingProbeMode uint8
+
+const (
+	probePairedPartner selfMendingProbeMode = iota
+	probeCyclicNext
+)
+
+// CyclicInterleavedSelfMendingCountMinSketch stores every logical sub-sketch
+// lane in one interleaved counter group and probes (i+1)%N. Embedding the common
+// implementation keeps its reporting and query API identical to the original
+// paired design while the constructors remain explicit benchmark choices.
+type CyclicInterleavedSelfMendingCountMinSketch struct {
+	*PairedSelfMendingCountMinSketch
+}
+
 func NewPairedSelfMendingCountMinSketch(
 	row int,
 	col int,
 	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*PairedSelfMendingCountMinSketch, error) {
+	return newGroupedSelfMendingCountMinSketch(
+		row,
+		col,
+		numSubSketches,
+		2,
+		probePairedPartner,
+		seed,
+		splitSeed,
+		globalMinCMSCol,
+	)
+}
+
+func NewCyclicInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*CyclicInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newGroupedSelfMendingCountMinSketch(
+		row,
+		col,
+		numSubSketches,
+		numSubSketches,
+		probeCyclicNext,
+		seed,
+		splitSeed,
+		globalMinCMSCol,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &CyclicInterleavedSelfMendingCountMinSketch{
+		PairedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+func newGroupedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	lanesPerGroup int,
+	probeMode selfMendingProbeMode,
 	seed uint64,
 	splitSeed uint32,
 	globalMinCMSCol int,
@@ -44,9 +109,14 @@ func NewPairedSelfMendingCountMinSketch(
 			"paired self-mending CMS: at least two sub-sketches are required",
 		)
 	}
-	if numSubSketches%2 != 0 {
+	if probeMode == probePairedPartner && numSubSketches%2 != 0 {
 		return nil, errors.New(
 			"paired self-mending CMS: number of sub-sketches must be even",
+		)
+	}
+	if lanesPerGroup < 2 || numSubSketches%lanesPerGroup != 0 {
+		return nil, errors.New(
+			"paired self-mending CMS: lanes per group must divide the number of sub-sketches",
 		)
 	}
 	if col%numSubSketches != 0 {
@@ -69,32 +139,35 @@ func NewPairedSelfMendingCountMinSketch(
 	subGlobalMinCol :=
 		globalMinCMSCol / numSubSketches
 
-	numberOfPairs := numSubSketches / 2
-	pairs := make([]*PairedCountMinSketch, numberOfPairs)
+	numberOfGroups := numSubSketches / lanesPerGroup
+	groups := make([]*PairedCountMinSketch, numberOfGroups)
 
-	for pairIndex := range pairs {
-		pair, err := NewPairedCountMinSketch(
+	for groupIndex := range groups {
+		group, err := newInterleavedCountMinSketch(
 			row,
 			subCol,
+			lanesPerGroup,
 			seed,
 			subGlobalMinCol,
 		)
 		if err != nil {
-			for previous := 0; previous < pairIndex; previous++ {
-				_ = pairs[previous].FreeCountSketch()
+			for previous := 0; previous < groupIndex; previous++ {
+				_ = groups[previous].FreeCountSketch()
 			}
 			return nil, err
 		}
 
-		pairs[pairIndex] = pair
+		groups[groupIndex] = group
 	}
 
 	return &PairedSelfMendingCountMinSketch{
-		row:            pairs[0].Row(),
-		subCol:         pairs[0].Col(),
+		row:            groups[0].Row(),
+		subCol:         groups[0].Col(),
 		numSubSketches: numSubSketches,
 		splitSeed:      splitSeed,
-		pairs:          pairs,
+		lanesPerGroup:  lanesPerGroup,
+		probeMode:      probeMode,
+		groups:         groups,
 
 		unseenSum:         make([]float64, numSubSketches),
 		unseenSamples:     make([]uint64, numSubSketches),
@@ -141,55 +214,73 @@ func (s *PairedSelfMendingCountMinSketch) splitFromHash(
 func (s *PairedSelfMendingCountMinSketch) splitIndex(
 	key string,
 ) int {
-	hash := s.pairs[0].baseHash(key)
+	hash := s.groups[0].baseHash(key)
 	return s.splitFromHash(hash)
 }
 
-func pairAndLane(sketchIndex int) (
-	pairIndex int,
+func groupAndLane(sketchIndex int, lanesPerGroup int) (
+	groupIndex int,
 	lane int,
 ) {
-	return sketchIndex >> 1, sketchIndex & 1
+	return sketchIndex / lanesPerGroup,
+		sketchIndex % lanesPerGroup
 }
 
-func pairedSketchPartner(sketchIndex int) int {
+func (s *PairedSelfMendingCountMinSketch) probeIndex(
+	sketchIndex int,
+) int {
+	if s.probeMode == probeCyclicNext {
+		return (sketchIndex + 1) % s.numSubSketches
+	}
 	return sketchIndex ^ 1
 }
 
 // SelfMendingCMProcessing inserts delta into the selected sub-sketch and probes
-// its paired sub-sketch at the same row positions.
+// the neighbor selected by this instance's explicit pairwise or cyclic mode.
 //
-// The key is hashed once, and each row performs one lookup of the paired cell.
+// The key is hashed once, and interleaved source/probe lanes normally require
+// one page-table lookup per row.
 func (s *PairedSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	key string,
 	delta float64,
 ) {
-	hash := s.pairs[0].baseHash(key)
+	hash := s.groups[0].baseHash(key)
 	sketchIndex := s.splitFromHash(hash)
+	probeIndex := s.probeIndex(sketchIndex)
 
-	pairIndex, lane :=
-		pairAndLane(sketchIndex)
-	partnerIndex :=
-		pairedSketchPartner(sketchIndex)
-
-	pair := s.pairs[pairIndex]
+	updateGroupIndex, updateLane :=
+		groupAndLane(sketchIndex, s.lanesPerGroup)
+	probeGroupIndex, probeLane :=
+		groupAndLane(probeIndex, s.lanesPerGroup)
+	updateGroup := s.groups[updateGroupIndex]
 
 	var positionBuffer [CM_ROW_NO]int
 	positions := positionBuffer[:s.row]
-	pair.positionFromBase(hash, positions)
+	updateGroup.positionFromBase(hash, positions)
 
-	unseenError :=
-		pair.updateAndEstimateOtherAtPositions(
+	var unseenError float64
+	if updateGroupIndex == probeGroupIndex {
+		unseenError = updateGroup.updateAndEstimateAtPositions(
 			positions,
-			lane,
+			updateLane,
+			probeLane,
 			delta,
 		)
+	} else {
+		// This is available for future grouped cyclic layouts. The current
+		// constructors use either two-lane pairwise groups or one full cyclic
+		// group, so their update and probe always share a group.
+		updateGroup.cmProcessingAtPositions(positions, updateLane, delta)
+		unseenError = s.groups[probeGroupIndex].estimateAtPositions(
+			positions, probeLane,
+		)
+	}
 
 	s.insertedElements[sketchIndex]++
 	s.totalInsertedElements++
 
 	s.recordUnseenError(
-		partnerIndex,
+		probeIndex,
 		unseenError,
 	)
 }
@@ -226,18 +317,18 @@ func (s *PairedSelfMendingCountMinSketch) recordUnseenError(
 func (s *PairedSelfMendingCountMinSketch) EstimateString(
 	key string,
 ) float64 {
-	hash := s.pairs[0].baseHash(key)
+	hash := s.groups[0].baseHash(key)
 	sketchIndex := s.splitFromHash(hash)
 
-	pairIndex, lane :=
-		pairAndLane(sketchIndex)
-	pair := s.pairs[pairIndex]
+	groupIndex, lane :=
+		groupAndLane(sketchIndex, s.lanesPerGroup)
+	group := s.groups[groupIndex]
 
 	var positionBuffer [CM_ROW_NO]int
 	positions := positionBuffer[:s.row]
-	pair.positionFromBase(hash, positions)
+	group.positionFromBase(hash, positions)
 
-	return pair.estimateAtPositions(
+	return group.estimateAtPositions(
 		positions,
 		lane,
 	)
@@ -249,18 +340,18 @@ func (s *PairedSelfMendingCountMinSketch) EstimateStringWithUnseenError(
 	estimate float64,
 	averageUnseenError float64,
 ) {
-	hash := s.pairs[0].baseHash(key)
+	hash := s.groups[0].baseHash(key)
 	sketchIndex := s.splitFromHash(hash)
 
-	pairIndex, lane :=
-		pairAndLane(sketchIndex)
-	pair := s.pairs[pairIndex]
+	groupIndex, lane :=
+		groupAndLane(sketchIndex, s.lanesPerGroup)
+	group := s.groups[groupIndex]
 
 	var positionBuffer [CM_ROW_NO]int
 	positions := positionBuffer[:s.row]
-	pair.positionFromBase(hash, positions)
+	group.positionFromBase(hash, positions)
 
-	return pair.estimateAtPositions(positions, lane),
+	return group.estimateAtPositions(positions, lane),
 		s.AvgUnseenError(sketchIndex)
 }
 
@@ -397,18 +488,18 @@ func (s *PairedSelfMendingCountMinSketch) FreeCountSketch() error {
 
 	var firstError error
 
-	for pairIndex := range s.pairs {
-		if s.pairs[pairIndex] == nil {
+	for groupIndex := range s.groups {
+		if s.groups[groupIndex] == nil {
 			continue
 		}
 
-		if err := s.pairs[pairIndex].FreeCountSketch(); err != nil && firstError == nil {
+		if err := s.groups[groupIndex].FreeCountSketch(); err != nil && firstError == nil {
 			firstError = err
 		}
 
-		s.pairs[pairIndex] = nil
+		s.groups[groupIndex] = nil
 	}
 
-	s.pairs = nil
+	s.groups = nil
 	return firstError
 }

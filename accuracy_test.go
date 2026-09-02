@@ -21,8 +21,8 @@ func defaultZipfParams() zipfParams {
 	return zipfParams{
 		n:       envInt("ZIPF_N", 5_000_000),
 		support: envInt("ZIPF_SUPPORT", 5_000_000),
-		s:       envFloat("ZIPF_S", 1.1),
-		seed:    int64(envInt("ZIPF_SEED", 21)),
+		s:       envFloat("ZIPF_S", 1.5),
+		seed:    int64(envInt("ZIPF_SEED", 645235432)),
 	}
 }
 
@@ -33,7 +33,7 @@ type realTraceParams struct {
 
 func defaultRealTraceParams() realTraceParams {
 	return realTraceParams{
-		keysFile: envString("TRACE_KEYS_FILE", `C:\Users\Shir\Downloads\src-dst-keys.txt`),
+		keysFile: envString("TRACE_KEYS_FILE", `C:\Users\Shir\Downloads\five-tuple-10m-keys.txt`),
 		maxKeys:  envUint64("TRACE_MAX_KEYS", 10_000_000),
 	}
 }
@@ -50,10 +50,11 @@ type sketchParams struct {
 
 func defaultSketchParams() sketchParams {
 	return sketchParams{
-		rows:            envInt("SKETCH_ROWS", CM_ROW_NO),
-		columns:         envInt("SKETCH_COLUMNS", CM_COL_NO),
+		rows: envInt("SKETCH_ROWS", CM_ROW_NO),
+		//columns: envInt("SKETCH_COLUMNS", CM_COL_NO),
+		columns:         envInt("SKETCH_COLUMNS", 1024),
 		minColumns:      envInt("SKETCH_MIN_COLUMNS", CM_MIN_COL_NO),
-		subSketches:     envInt("SELF_MENDING_SUB_SKETCHES", 2),
+		subSketches:     envInt("SELF_MENDING_SUB_SKETCHES", 8),
 		hashSeed:        envUint64("SKETCH_HASH_SEED", testSeed),
 		splitSeed:       uint32(envUint64("SKETCH_SPLIT_SEED", uint64(benchSplit))),
 		randomProbeSeed: int64(envInt("RANDOM_PROBE_SEED", 22)),
@@ -236,6 +237,19 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	}
 	defer paired.FreeCountSketch()
 
+	cyclicInterleaved, err := NewCyclicInterleavedSelfMendingCountMinSketch(
+		sketch.rows,
+		sketch.columns,
+		sketch.subSketches,
+		sketch.hashSeed,
+		sketch.splitSeed,
+		sketch.minColumns*sketch.subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cyclicInterleaved.FreeCountSketch()
+
 	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
 		sketch.rows,
 		sketch.columns,
@@ -261,6 +275,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	truth := make(map[string]uint64)
 	regularActual := newActualErrorMeasurement(sketch.subSketches)
 	pairedActual := newActualErrorMeasurement(sketch.subSketches)
+	cyclicInterleavedActual := newActualErrorMeasurement(sketch.subSketches)
 	randomProbeActual := newActualErrorMeasurement(1)
 	for i := 0; i < workload.n; i++ {
 		// select next key
@@ -284,6 +299,12 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 			uint64(i+1), paired.splitIndex(key),
 		)
 
+		cyclicInterleaved.SelfMendingCMProcessing(key, 1)
+		cyclicInterleavedActual.observe(
+			t, "cyclic-interleaved", cyclicInterleaved.EstimateString, key, truth[key],
+			uint64(i+1), cyclicInterleaved.splitIndex(key),
+		)
+
 		randomProbe.SelfMendingCMProcessing(key, 1)
 		randomProbeActual.observe(
 			t, "random-probe", randomProbe.EstimateString, key, truth[key],
@@ -301,6 +322,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	/*for _, minCount := range []uint64{0, 100} {
 		smRep := evalMapError(t, sm.EstimateString, truth, minCount)
 		pairedRep := evalMapError(t, paired.EstimateString, truth, minCount)
+		cyclicInterleavedRep := evalMapError(t, cyclicInterleaved.EstimateString, truth, minCount)
 		rpRep := evalMapError(t, randomProbe.EstimateString, truth, minCount)
 
 		label := "all keys"
@@ -310,29 +332,33 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		t.Logf("[%s]", label)
 		accuracyReport(t, "regular", smRep)
 		accuracyReport(t, "paired", pairedRep)
+		accuracyReport(t, "cyclic-interleaved", cyclicInterleavedRep)
 		accuracyReport(t, "random-probe", rpRep)
 	}*/
 
 	// Compare every sketch's self-measurements with its own actual collision-error
 	// sequence over the same arrivals.
 
-	var regularSamples, pairedSamples uint64
+	var regularSamples, pairedSamples, cyclicInterleavedSamples uint64
 	for j := 0; j < sketch.subSketches; j++ {
 		regularSamples += sm.UnseenSamples(j)
 		pairedSamples += paired.UnseenSamples(j)
+		cyclicInterleavedSamples += cyclicInterleaved.UnseenSamples(j)
 	}
 	expectedSamples := uint64(workload.n)
 	if regularSamples != expectedSamples ||
 		pairedSamples != expectedSamples ||
+		cyclicInterleavedSamples != expectedSamples ||
 		randomProbe.UnseenSamples() != expectedSamples {
 		t.Errorf(
-			"unseen sample counts: regular=%d paired=%d random=%d, want %d",
-			regularSamples, pairedSamples, randomProbe.UnseenSamples(), expectedSamples,
+			"unseen sample counts: regular=%d paired=%d cyclic-interleaved=%d random=%d, want %d",
+			regularSamples, pairedSamples, cyclicInterleavedSamples,
+			randomProbe.UnseenSamples(), expectedSamples,
 		)
 	}
 	checkActualSampleCounts(
 		t, expectedSamples,
-		regularActual, pairedActual, randomProbeActual,
+		regularActual, pairedActual, cyclicInterleavedActual, randomProbeActual,
 	)
 	reportSelfMeasurement(
 		t, "regular",
@@ -351,6 +377,15 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		paired.WeightedAvgEWMAUnseenError(),
 		pairedSamples,
 		pairedActual,
+	)
+	reportSelfMeasurement(
+		t, "cyclic-interleaved",
+		cyclicInterleaved.WeightedAvgUnseenError(),
+		cyclicInterleaved.WeightedAvgRelativeUnseenError(),
+		cyclicInterleaved.TotalEWMAUnseenError(),
+		cyclicInterleaved.WeightedAvgEWMAUnseenError(),
+		cyclicInterleavedSamples,
+		cyclicInterleavedActual,
 	)
 	reportSelfMeasurement(
 		t, "random-probe",
@@ -399,6 +434,15 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 	}
 	defer paired.FreeCountSketch()
 
+	cyclicInterleaved, err := NewCyclicInterleavedSelfMendingCountMinSketch(
+		sketch.rows, sketch.columns, sketch.subSketches, sketch.hashSeed, sketch.splitSeed,
+		sketch.minColumns*sketch.subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cyclicInterleaved.FreeCountSketch()
+
 	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
 		sketch.rows, sketch.columns, sketch.hashSeed, sketch.randomProbeSeed, sketch.minColumns,
 	)
@@ -411,6 +455,7 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 	var total uint64
 	regularActual := newActualErrorMeasurement(sketch.subSketches)
 	pairedActual := newActualErrorMeasurement(sketch.subSketches)
+	cyclicInterleavedActual := newActualErrorMeasurement(sketch.subSketches)
 	randomProbeActual := newActualErrorMeasurement(1)
 
 	scanner := bufio.NewScanner(file)
@@ -436,6 +481,12 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 		pairedActual.observe(
 			t, "paired", paired.EstimateString, key, truth[key],
 			total+1, paired.splitIndex(key),
+		)
+
+		cyclicInterleaved.SelfMendingCMProcessing(key, 1)
+		cyclicInterleavedActual.observe(
+			t, "cyclic-interleaved", cyclicInterleaved.EstimateString, key, truth[key],
+			total+1, cyclicInterleaved.splitIndex(key),
 		)
 
 		randomProbe.SelfMendingCMProcessing(key, 1)
@@ -472,23 +523,27 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 		t.Logf("[%s]", label)
 		accuracyReport(t, "regular", evalMapError(t, regular.EstimateString, truth, minCount))
 		accuracyReport(t, "paired", evalMapError(t, paired.EstimateString, truth, minCount))
+		accuracyReport(t, "cyclic-interleaved", evalMapError(t, cyclicInterleaved.EstimateString, truth, minCount))
 		accuracyReport(t, "random-probe", evalMapError(t, randomProbe.EstimateString, truth, minCount))
 	}*/
 
-	var regularSamples, pairedSamples uint64
+	var regularSamples, pairedSamples, cyclicInterleavedSamples uint64
 	for i := 0; i < sketch.subSketches; i++ {
 		regularSamples += regular.UnseenSamples(i)
 		pairedSamples += paired.UnseenSamples(i)
+		cyclicInterleavedSamples += cyclicInterleaved.UnseenSamples(i)
 	}
-	if regularSamples != total || pairedSamples != total || randomProbe.UnseenSamples() != total {
+	if regularSamples != total || pairedSamples != total ||
+		cyclicInterleavedSamples != total || randomProbe.UnseenSamples() != total {
 		t.Errorf(
-			"unseen sample counts: regular=%d paired=%d random=%d, want %d",
-			regularSamples, pairedSamples, randomProbe.UnseenSamples(), total,
+			"unseen sample counts: regular=%d paired=%d cyclic-interleaved=%d random=%d, want %d",
+			regularSamples, pairedSamples, cyclicInterleavedSamples,
+			randomProbe.UnseenSamples(), total,
 		)
 	}
 	checkActualSampleCounts(
 		t, total,
-		regularActual, pairedActual, randomProbeActual,
+		regularActual, pairedActual, cyclicInterleavedActual, randomProbeActual,
 	)
 
 	reportSelfMeasurement(
@@ -510,6 +565,16 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 		paired.WeightedAvgEWMAUnseenError(),
 		pairedSamples,
 		pairedActual,
+	)
+	reportSelfMeasurement(
+		t,
+		"cyclic-interleaved",
+		cyclicInterleaved.WeightedAvgUnseenError(),
+		cyclicInterleaved.WeightedAvgRelativeUnseenError(),
+		cyclicInterleaved.TotalEWMAUnseenError(),
+		cyclicInterleaved.WeightedAvgEWMAUnseenError(),
+		cyclicInterleavedSamples,
+		cyclicInterleavedActual,
 	)
 	reportSelfMeasurement(
 		t,

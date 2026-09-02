@@ -93,6 +93,16 @@ func TestEstimatePrecisionPerRowAnyFailingRowZeroesTheBound(t *testing.T) {
 	}
 }
 
+func TestEstimatePrecisionPerRowVacuousRowKeepsOtherEvidence(t *testing.T) {
+	// The first row's Markov ratio is 2 and therefore contributes the vacuous
+	// factor 1. The other two independent rows remain highly informative.
+	got := EstimatePrecisionPerRow(20, 10, []float64{1, 100, 100}, 0)
+	want := 1 - 1.0*0.02*0.02
+	if diff := got - want; diff > 1e-12 || diff < -1e-12 {
+		t.Fatalf("mixed vacuous/informative rows = %v, want %v", got, want)
+	}
+}
+
 func TestTaskPrecision(t *testing.T) {
 	if got := TaskPrecision(nil); got != 1 {
 		t.Errorf("TaskPrecision(nil) = %v, want 1", got)

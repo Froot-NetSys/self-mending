@@ -35,11 +35,8 @@ func EstimatePrecisionNaive(total, width float64, rows int, estimate, threshold 
 // single combined (min) estimate -- the paper's stated first improvement
 // over the strawman, and the one that makes the estimate track real
 // precision under skewed traffic (its Figure 9 "SCREAM" curve). This
-// package does not implement the further "multiple detected items"
-// refinement of Equation 5, which additionally subtracts the traffic
-// already attributed to OTHER detected heavy hitters colliding on the same
-// counter -- that needs a task to track its whole detected set and their
-// pairwise collisions; see doc.go for what that leaves on the table.
+// EstimateHHPrecision below implements the further "multiple detected items"
+// refinement of Equation 5 using a window's complete detected set.
 //
 //	P(c_real > θ) > 1 - Π_{i=1}^{d} T / (w·(c_{i,j}^est - θ))
 //
@@ -56,12 +53,10 @@ func EstimatePrecisionPerRow(total, width float64, rowEstimates []float64, thres
 			return 0
 		}
 		ratio := total / (width * (c - threshold))
-		if ratio > 1 {
-			// Markov's inequality is only informative for ratio <= 1; above
-			// that the bound is vacuous (no confidence from this row).
-			return 0
-		}
-		product *= ratio
+		// A vacuous Markov bound for one row contributes probability 1 to
+		// the product; it does not erase useful independent bounds from the
+		// other rows.
+		product *= math.Min(1, math.Max(0, ratio))
 	}
 	return clampProbability(1 - product)
 }
@@ -158,15 +153,12 @@ func EstimateHHPrecision(sketch *CountMinSketch, detectedKeys []string, threshol
 			}
 			margin := counter - collidingHHMass - threshold
 			if margin <= 0 {
-				product = 1
-				break
+				// This row is vacuous after removing detected-HH mass. Other
+				// independent rows can still provide a useful bound.
+				continue
 			}
 			ratio := smallItemMass / (float64(sketch.cols) * margin)
-			if ratio >= 1 {
-				product = 1
-				break
-			}
-			product *= math.Max(0, ratio)
+			product *= math.Min(1, math.Max(0, ratio))
 		}
 		perItem = append(perItem, clampProbability(1-product))
 	}

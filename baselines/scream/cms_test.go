@@ -86,3 +86,17 @@ func TestCountMinSketchNeverUndershoots(t *testing.T) {
 		}
 	}
 }
+
+func TestCountMinSketchSupportsMoreThan64Rows(t *testing.T) {
+	s, err := NewCountMinSketch(65, 16, testSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add("key", 3)
+	if got := s.Estimate("key"); got < 3 {
+		t.Fatalf("Estimate(key) = %v, want >= 3", got)
+	}
+	if got := len(s.RowEstimates("key")); got != 65 {
+		t.Fatalf("row estimates = %d, want 65", got)
+	}
+}

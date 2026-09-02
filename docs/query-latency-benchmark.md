@@ -34,9 +34,19 @@ result, latency, ok := index.MergeRangeWithLatency(
 )
 ```
 
-`TopKWithLatency` additionally populates `FinalComputation` in phase mode.
+`TopKWithLatency` additionally populates `FinalComputation` in phase mode. That
+phase covers the complete post-window query work outside merging: collecting
+the per-window candidate union, scoring every candidate, and ranking the final
+Top-K result. Merge phases remain separate and are not double-counted.
 There is no process-global switch, so concurrent callers may independently
 choose E2E or phase-level measurement without interfering with one another.
+
+The direct merge timing APIs stop when they return ownership of the merged
+sketch to the caller; their `Total` therefore cannot include the caller's later
+`FreeCountSketch`. The total-merge benchmarks below intentionally include that
+release because the benchmark owns and consumes the result. API totals and
+benchmark totals consequently answer slightly different questions and should
+not be compared as if their boundaries were identical.
 
 This is the measurement side of the evaluation plan's **Section 2 / Figure 2:
 Multi-Window Query Performance**. The plan asks for four numbers — total query

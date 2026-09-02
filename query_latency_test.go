@@ -87,3 +87,38 @@ func TestMergeRangeWithLatencyPreservesResult(t *testing.T) {
 		t.Fatalf("profiled result differs: got %+v, want %+v", profiled.Stats, plain.Stats)
 	}
 }
+
+func TestTopKWithLatencyMeasuresCompleteFinalComputation(t *testing.T) {
+	cfg := mergeRangeConfig()
+	cfg.HeavyHitters = 8
+	ps := newIndex(t, cfg)
+	lset := labels.FromStrings("__name__", "topk-latency")
+	for window := int64(0); window < 3; window++ {
+		for i := 0; i < 20; i++ {
+			value := float64(i % 4)
+			if err := ps.SketchInsertOrCreate(lset, window*10+int64(i%10), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	plain, ok := ps.TopK(lset, 3, 0, 29)
+	if !ok {
+		t.Fatal("plain TopK not ok")
+	}
+	profiled, timing, ok := ps.TopKWithLatency(lset, 3, 0, 29, QueryLatencyPhases)
+	if !ok {
+		t.Fatal("profiled TopK not ok")
+	}
+	if timing.Total <= 0 || timing.FinalComputation <= 0 {
+		t.Fatalf("TopK phase timing incomplete: %+v", timing)
+	}
+	if len(profiled) != len(plain) {
+		t.Fatalf("profiled TopK length = %d, want %d", len(profiled), len(plain))
+	}
+	for i := range plain {
+		if profiled[i] != plain[i] {
+			t.Fatalf("profiled TopK[%d] = %+v, want %+v", i, profiled[i], plain[i])
+		}
+	}
+}

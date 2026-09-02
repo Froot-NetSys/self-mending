@@ -161,17 +161,25 @@ func (s *WindowedSeries) topKWithLatency(k int, mint, maxt int64, timing *queryL
 	cand := make(map[string]struct{})
 	sketches := make([]SelfMendingCountMinSketch, 0, len(wins))
 	maxCol := 0
-	for _, w := range wins {
-		if w.hh == nil {
-			return nil, false // tracking disabled: caller must fall back
+	trackingEnabled := true
+	_ = measurePhase(timing, phaseFinalComputation, func() error {
+		for _, w := range wins {
+			if w.hh == nil {
+				trackingEnabled = false
+				return nil
+			}
+			for _, key := range w.hh.Keys() {
+				cand[key] = struct{}{}
+			}
+			sketches = append(sketches, w.cms)
+			if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
+				maxCol = col
+			}
 		}
-		for _, key := range w.hh.Keys() {
-			cand[key] = struct{}{}
-		}
-		sketches = append(sketches, w.cms)
-		if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
-			maxCol = col
-		}
+		return nil
+	})
+	if !trackingEnabled {
+		return nil, false // tracking disabled: caller must fall back
 	}
 
 	pairs := make([]KeyCount, 0, len(cand))
@@ -198,7 +206,12 @@ func (s *WindowedSeries) topKWithLatency(k int, mint, maxt int64, timing *queryL
 			return nil
 		})
 	}
-	return sortDescTopK(pairs, k), true
+	var result []KeyCount
+	_ = measurePhase(timing, phaseFinalComputation, func() error {
+		result = sortDescTopK(pairs, k)
+		return nil
+	})
+	return result, true
 }
 
 // topKWithStats is topK plus the range's exact stats, for a caller that needs
@@ -276,7 +289,8 @@ func (ps *SelfMendingSketches) TopK(lset labels.Labels, k int, mint, maxt int64)
 }
 
 // TopKWithLatency is TopK with optional query-scoped timing. Phase mode
-// reports both any merge work and final candidate scoring.
+// reports both any merge work and the complete final computation: candidate
+// collection, candidate scoring, and ranking.
 func (ps *SelfMendingSketches) TopKWithLatency(lset labels.Labels, k int, mint, maxt int64, mode QueryLatencyMode) ([]KeyCount, QueryLatency, bool) {
 	r := newQueryLatencyRecorder(mode)
 	var started time.Time

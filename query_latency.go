@@ -14,8 +14,9 @@ const (
 
 // QueryLatency reports one query's wall-clock latency. In EndToEnd mode only
 // Total is populated. In Phases mode the applicable internal fields are also
-// populated; their sum may differ slightly from Total because orchestration
-// and clock reads are included only in Total.
+// populated; their sum may differ slightly from Total because orchestration,
+// locking, and clock reads are included only in Total. FinalComputation covers
+// candidate collection, scoring, and ranking for TopKWithLatency.
 type QueryLatency struct {
 	Total            time.Duration
 	Clone            time.Duration

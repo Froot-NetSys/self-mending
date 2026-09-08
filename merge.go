@@ -54,6 +54,8 @@ func mergeSelfMendingCountMinSketchesSameSize(
 	if err := validateMergeableSelfMendingSketches(*a, b); err != nil {
 		return err
 	}
+	aUnseenSamples := a.TotalUnseenSamples()
+	bUnseenSamples := b.TotalUnseenSamples()
 
 	for i := range a.cm {
 		if err := mergeCountMinSketchesSameSize(&a.cm[i], b.cm[i]); err != nil {
@@ -63,6 +65,7 @@ func mergeSelfMendingCountMinSketchesSameSize(
 		a.unseenSum[i] += b.unseenSum[i]
 		a.relativeUnseenSum[i] += b.relativeUnseenSum[i]
 		a.insertedElements[i] += b.insertedElements[i]
+		a.insertedMass[i] += b.insertedMass[i]
 		a.EWMAUnseenAvg[i] = mergeEWMAUnseenAvg(
 			a.EWMAUnseenAvg[i],
 			a.unseenSamples[i],
@@ -81,9 +84,9 @@ func mergeSelfMendingCountMinSketchesSameSize(
 	}
 	a.totalEWMAUnseenAvg = mergeEWMAUnseenAvg(
 		a.totalEWMAUnseenAvg,
-		a.totalInsertedElements,
+		aUnseenSamples,
 		b.totalEWMAUnseenAvg,
-		b.totalInsertedElements,
+		bUnseenSamples,
 	)
 	a.totalInsertedElements += b.totalInsertedElements
 	a.totalInsertedMass += b.totalInsertedMass
@@ -240,6 +243,7 @@ func validateMergeableSelfMendingSketches(a, b SelfMendingCountMinSketch) error 
 		len(a.EWMARelativeUnseenAvg) != len(a.cm) ||
 		len(a.ewmaRelativeUnseenZero) != len(a.cm) ||
 		len(a.insertedElements) != len(a.cm) ||
+		len(a.insertedMass) != len(a.cm) ||
 		len(a.relativeUnseenSum) != len(a.cm) ||
 		len(b.unseenSum) != len(b.cm) ||
 		len(b.unseenSamples) != len(b.cm) ||
@@ -247,6 +251,7 @@ func validateMergeableSelfMendingSketches(a, b SelfMendingCountMinSketch) error 
 		len(b.EWMARelativeUnseenAvg) != len(b.cm) ||
 		len(b.ewmaRelativeUnseenZero) != len(b.cm) ||
 		len(b.insertedElements) != len(b.cm) ||
+		len(b.insertedMass) != len(b.cm) ||
 		len(b.relativeUnseenSum) != len(b.cm) {
 		return errors.New(
 			"self_mending: SelfMending merge got malformed unseen-error state",

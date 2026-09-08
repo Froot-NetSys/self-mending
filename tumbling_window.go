@@ -478,22 +478,24 @@ func (s *WindowedSeries) windowAt(t int64) *TumblingWindow {
 
 // unseenError aggregates the self-measured unseen error across all of the
 // series' live windows (the retained closed ring plus the current window),
-// weighting each window by its sample count.
+// weighting each window by its number of usable unseen-error observations.
 //
-// Every insertion produces exactly one unseen-error sample — the sibling
-// sub-sketch cross-probe in SelfMendingCMProcessing — so a window's sample
-// count is its unseen-sample count, and this weighted mean is the
-// sample-weighted mean of every sub-sketch's unseen error across the whole
-// series. It is therefore a query-free measure of how occupied the series'
-// sub-sketches are: the value is maintained incrementally on insertion and read
-// back here without probing any key.
+// Each insertion attempts a sibling-sub-sketch cross-probe in
+// SelfMendingCMProcessing. A scaled probe is unavailable while its sibling is
+// empty, so the number of usable error observations may be smaller than the
+// window's sample count. The value remains query-free: it is maintained during
+// insertion and read back here without probing any key.
 //
 // ewma selects the EWMA variant; otherwise the running average. It returns the
 // weighted sum and the total weight (so callers can combine series without
 // re-walking the windows); divide one by the other for the mean.
 func (s *WindowedSeries) unseenError(ewma, relative bool) (weighted float64, total uint64) {
 	acc := func(w *TumblingWindow) {
-		if w == nil || w.samples == 0 {
+		if w == nil {
+			return
+		}
+		usableSamples := w.cms.TotalUnseenSamples()
+		if usableSamples == 0 {
 			return
 		}
 		var e float64
@@ -507,8 +509,8 @@ func (s *WindowedSeries) unseenError(ewma, relative bool) (weighted float64, tot
 		default:
 			e = w.cms.WeightedAvgUnseenError()
 		}
-		weighted += e * float64(w.samples)
-		total += w.samples
+		weighted += e * float64(usableSamples)
+		total += usableSamples
 	}
 	for _, w := range s.closed {
 		acc(w)

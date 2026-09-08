@@ -371,7 +371,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		roundRobinInterleavedSamples += roundRobinInterleaved.UnseenSamples(j)
 	}
 	expectedSamples := uint64(workload.n)
-	if regularSamples != expectedSamples ||
+	if regularSamples == 0 || regularSamples > expectedSamples ||
 		pairedSamples != expectedSamples ||
 		cyclicInterleavedSamples != expectedSamples ||
 		roundRobinInterleavedSamples != expectedSamples ||

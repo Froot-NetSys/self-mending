@@ -63,10 +63,10 @@ func TestSelfMendingBasicCount(t *testing.T) {
 	if got := s.EstimateString("hello"); got < n {
 		t.Errorf("count(hello) = %v, want >= %d", got, n)
 	}
-	// Every processed item records exactly one unseen-error sample on the
-	// sibling sub-sketch, so the two counters must sum to the call count.
-	if total := s.UnseenSamplesCMS1() + s.UnseenSamplesCMS2(); total != n {
-		t.Errorf("total unseen samples = %d, want %d", total, n)
+	// The first insertion has a known zero-error empty source. Later probes are
+	// unavailable because the sibling remains empty, so they are not recorded.
+	if total := s.UnseenSamplesCMS1() + s.UnseenSamplesCMS2(); total != 1 {
+		t.Errorf("total unseen samples = %d, want 1", total)
 	}
 }
 
@@ -83,8 +83,8 @@ func TestSelfMendingUnseenSamplesInvariant(t *testing.T) {
 		s.SelfMendingCMProcessing(fmt.Sprintf("k%d", i%37), 1)
 	}
 
-	if got := s.UnseenSamplesCMS1() + s.UnseenSamplesCMS2(); got != total {
-		t.Errorf("total unseen samples = %d, want %d", got, total)
+	if got := s.UnseenSamplesCMS1() + s.UnseenSamplesCMS2(); got == 0 || got > total {
+		t.Errorf("total unseen samples = %d, want in [1,%d]", got, total)
 	}
 	if e := s.AvgUnseenErrorCMS1(); e < 0 {
 		t.Errorf("avg unseen error cms1 = %v, want >= 0", e)
@@ -114,8 +114,8 @@ func findKeyWithSplit(s SelfMendingCountMinSketch, want int) string {
 // unseen-error value the self-measuring mechanism reports.
 //
 // We insert b three times (into cms2), then a twice (into cms1). When a is
-// processed, the unseen error is measured against cms2, which already holds 3
-// counts in its shared cell, so each of a's two inserts records an error of 3.
+// processed, the raw unseen error from cms2 is 3. Scaling it from cms2's mass
+// to cms1's pre-update mass produces source-error samples 0 and 1.
 func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, seeds, 31337, 2)
@@ -144,23 +144,31 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	if got := s.EstimateString(b); got != 3 {
 		t.Errorf("count(b) = %v, want 3", got)
 	}
-	// b's inserts measured the unseen error on cms1, which was empty -> 0.
-	if got := s.AvgUnseenErrorCMS1(); got != 0 {
-		t.Errorf("avg unseen error cms1 = %v, want 0", got)
+	// a's scaled source-error samples are 0 and 1 -> avg 0.5 for cms1.
+	if got := s.AvgUnseenErrorCMS1(); got != 0.5 {
+		t.Errorf("avg unseen error cms1 = %v, want 0.5", got)
 	}
-	// a's inserts measured the unseen error on cms2, which held 3 -> avg 3.
-	if got := s.AvgUnseenErrorCMS2(); got != 3 {
-		t.Errorf("avg unseen error cms2 = %v, want 3", got)
+	// b's probes saw an empty cms1, so cms2's estimated error remains zero.
+	if got := s.AvgUnseenErrorCMS2(); got != 0 {
+		t.Errorf("avg unseen error cms2 = %v, want 0", got)
 	}
-	wantEWMA := 3.0
-	if got := s.EWMAUnseenError(cms2); math.Abs(got-wantEWMA) > 1e-12 {
-		t.Errorf("EWMA unseen error cms2 = %v, want first-sample initialized %v", got, wantEWMA)
+	if got := s.UnseenSamplesCMS1(); got != 2 {
+		t.Errorf("unseen samples cms1 = %d, want 2", got)
 	}
-	if got := s.UnseenSamplesCMS1(); got != 3 {
-		t.Errorf("unseen samples cms1 = %d, want 3", got)
+	if got := s.UnseenSamplesCMS2(); got != 1 {
+		t.Errorf("unseen samples cms2 = %d, want 1", got)
 	}
-	if got := s.UnseenSamplesCMS2(); got != 2 {
-		t.Errorf("unseen samples cms2 = %d, want 2", got)
+}
+
+func TestScaleUnseenErrorBySubSketchMass(t *testing.T) {
+	if got, ok := scaleUnseenError(1, 100, 10); !ok || got != 10 {
+		t.Fatalf("scaleUnseenError(1, 100, 10) = (%v,%v), want (10,true)", got, ok)
+	}
+	if got, ok := scaleUnseenError(7, 0, 0); !ok || got != 0 {
+		t.Fatalf("scaleUnseenError for empty source = (%v,%v), want (0,true)", got, ok)
+	}
+	if got, ok := scaleUnseenError(7, 100, 0); ok || got != 0 {
+		t.Fatalf("scaleUnseenError with unavailable probe = (%v,%v), want (0,false)", got, ok)
 	}
 }
 
@@ -174,22 +182,23 @@ func TestRelativeUnseenErrorUsesInsertedMassAndTracksEWMA(t *testing.T) {
 	a := findKeyWithSplit(s, cms1)
 	b := findKeyWithSplit(s, cms2)
 
-	// b contributes eight units of mass. When a is inserted, probing b's
-	// one-column sub-sketch observes eight units against ten total units.
+	// b contributes eight units of mass. a's first update has an empty source,
+	// while its second scales b's eight-unit probe to a's two-unit prior mass.
 	s.SelfMendingCMProcessing(b, 8)
 	s.SelfMendingCMProcessing(a, 2)
+	s.SelfMendingCMProcessing(a, 2)
 
-	if got, want := s.totalInsertedMass, 10.0; got != want {
+	if got, want := s.totalInsertedMass, 12.0; got != want {
 		t.Fatalf("totalInsertedMass = %v, want %v", got, want)
 	}
-	if got, want := s.AvgRelativeUnseenError(cms2), 0.8; got != want {
-		t.Fatalf("AvgRelativeUnseenError(cms2) = %v, want %v", got, want)
+	if got, want := s.AvgRelativeUnseenError(cms1), 1.0/12.0; got != want {
+		t.Fatalf("AvgRelativeUnseenError(cms1) = %v, want %v", got, want)
 	}
-	if got, want := s.EWMARelativeUnseenError(cms2), 0.8; got != want {
-		t.Fatalf("EWMARelativeUnseenError(cms2) = %v, want %v", got, want)
+	if got, want := s.EWMARelativeUnseenError(cms1), EWMAUnseenAlpha/6.0; math.Abs(got-want) > 1e-15 {
+		t.Fatalf("EWMARelativeUnseenError(cms1) = %v, want %v", got, want)
 	}
-	// One zero observation for cms1 and one 0.8 observation for cms2.
-	if got, want := s.WeightedAvgEWMARelativeUnseenError(), 0.4; got != want {
+	// cms1 has two observations and cms2 has one, all starting from zero.
+	if got, want := s.WeightedAvgEWMARelativeUnseenError(), EWMAUnseenAlpha/9.0; math.Abs(got-want) > 1e-15 {
 		t.Fatalf("WeightedAvgEWMARelativeUnseenError = %v, want %v", got, want)
 	}
 }
@@ -203,14 +212,15 @@ func TestRelativeUnseenErrorUsesAbsoluteMassForSignedDelta(t *testing.T) {
 
 	a := findKeyWithSplit(s, cms1)
 	b := findKeyWithSplit(s, cms2)
+	s.SelfMendingCMProcessing(a, 2)
 	s.SelfMendingCMProcessing(b, -8)
 	s.SelfMendingCMProcessing(a, 2)
 
-	if got, want := s.totalInsertedMass, 10.0; got != want {
+	if got, want := s.totalInsertedMass, 12.0; got != want {
 		t.Fatalf("totalInsertedMass = %v, want %v", got, want)
 	}
-	if got, want := s.AvgRelativeUnseenError(cms2), 0.8; got != want {
-		t.Fatalf("AvgRelativeUnseenError(cms2) = %v, want nonnegative %v", got, want)
+	if got, want := s.AvgRelativeUnseenError(cms1), 1.0/12.0; math.Abs(got-want) > 1e-12 {
+		t.Fatalf("AvgRelativeUnseenError(cms1) = %v, want nonnegative %v", got, want)
 	}
 }
 
@@ -319,6 +329,9 @@ func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *test
 		if clone.ewmaRelativeUnseenZero[i] != original.ewmaRelativeUnseenZero[i] {
 			t.Fatalf("clone ewmaRelativeUnseenZero[%d] = %v, want %v", i, clone.ewmaRelativeUnseenZero[i], original.ewmaRelativeUnseenZero[i])
 		}
+		if clone.insertedMass[i] != original.insertedMass[i] {
+			t.Fatalf("clone insertedMass[%d] = %v, want %v", i, clone.insertedMass[i], original.insertedMass[i])
+		}
 	}
 
 	clone.cm[0].pages[0][0] += 100
@@ -348,5 +361,9 @@ func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *test
 	clone.ewmaRelativeUnseenZero[0] += 100
 	if clone.ewmaRelativeUnseenZero[0] == original.ewmaRelativeUnseenZero[0] {
 		t.Fatalf("clone shares ewmaRelativeUnseenZero storage with original")
+	}
+	clone.insertedMass[0] += 100
+	if clone.insertedMass[0] == original.insertedMass[0] {
+		t.Fatalf("clone shares insertedMass storage with original")
 	}
 }

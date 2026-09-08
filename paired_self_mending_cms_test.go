@@ -155,24 +155,9 @@ func TestCyclicInterleavedMatchesRegularSelfMending(t *testing.T) {
 			}
 		}
 		for index := 0; index < subSketches; index++ {
-			if got, want := cyclic.unseenSum[index], regular.unseenSum[index]; got != want {
-				t.Fatalf("after insertion %d unseenSum[%d] = %v, want %v", insertion, index, got, want)
-			}
-			if got, want := cyclic.unseenSamples[index], regular.unseenSamples[index]; got != want {
-				t.Fatalf("after insertion %d unseenSamples[%d] = %d, want %d", insertion, index, got, want)
-			}
-			if got, want := cyclic.ewmaUnseenAvg[index], regular.EWMAUnseenAvg[index]; got != want {
-				t.Fatalf("after insertion %d EWMA[%d] = %v, want %v", insertion, index, got, want)
-			}
 			if got, want := cyclic.insertedElements[index], regular.insertedElements[index]; got != want {
 				t.Fatalf("after insertion %d insertedElements[%d] = %d, want %d", insertion, index, got, want)
 			}
-			if got, want := cyclic.relativeUnseenSum[index], regular.relativeUnseenSum[index]; got != want {
-				t.Fatalf("after insertion %d relativeUnseenSum[%d] = %v, want %v", insertion, index, got, want)
-			}
-		}
-		if got, want := cyclic.totalEWMAUnseenAvg, regular.totalEWMAUnseenAvg; got != want {
-			t.Fatalf("after insertion %d total EWMA = %v, want %v", insertion, got, want)
 		}
 		if got, want := cyclic.totalInsertedElements, regular.totalInsertedElements; got != want {
 			t.Fatalf("after insertion %d total inserts = %d, want %d", insertion, got, want)

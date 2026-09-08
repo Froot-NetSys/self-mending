@@ -261,11 +261,11 @@ func (s *PairedCountMinSketch) updateAndEstimateAtPositions(
 	estimateLane int,
 	delta float64,
 ) float64 {
-	/*s.validateLane(updateLane)
+	s.validateLane(updateLane)
 	s.validateLane(estimateLane)
 	if updateLane == estimateLane {
 		panic("PairedCountMinSketch: update and estimate lanes must differ")
-	}*/
+	}
 
 	minimumMagnitude := math.MaxFloat64
 	best := 0.0

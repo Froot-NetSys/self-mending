@@ -2,6 +2,7 @@ package self_mending
 
 import (
 	"bufio"
+	"fmt"
 	"math"
 	"math/rand"
 	"os"
@@ -33,7 +34,7 @@ type realTraceParams struct {
 
 func defaultRealTraceParams() realTraceParams {
 	return realTraceParams{
-		keysFile: envString("TRACE_KEYS_FILE", `C:\Users\Shir\Downloads\five-tuple-10m-keys.txt`),
+		keysFile: envString("TRACE_KEYS_FILE", ""),
 		maxKeys:  envUint64("TRACE_MAX_KEYS", 10_000_000),
 	}
 }
@@ -339,7 +340,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		float64(len(truth))/float64(sketch.columns))
 
 	// Accuracy over all observed keys, then over heavy hitters only.
-	/*for _, minCount := range []uint64{0, 100} {
+	for _, minCount := range []uint64{0, 100} {
 		smRep := evalMapError(t, sm.EstimateString, truth, minCount)
 		pairedRep := evalMapError(t, paired.EstimateString, truth, minCount)
 		cyclicInterleavedRep := evalMapError(t, cyclicInterleaved.EstimateString, truth, minCount)
@@ -356,7 +357,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		accuracyReport(t, "cyclic-interleaved", cyclicInterleavedRep)
 		accuracyReport(t, "round-robin-interleaved", roundRobinInterleavedRep)
 		accuracyReport(t, "random-probe", rpRep)
-	}*/
+	}
 
 	// Compare every sketch's self-measurements with its own actual collision-error
 	// sequence over the same arrivals.
@@ -438,6 +439,9 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 // stream produced by utils/pcapkeys.go.
 func TestSelfMendingTraceAccuracy(t *testing.T) {
 	trace := defaultRealTraceParams()
+	if trace.keysFile == "" {
+		t.Skip("set TRACE_KEYS_FILE to run the real-trace accuracy test")
+	}
 	sketch := defaultSketchParams()
 	if sketch.subSketches < 2 || sketch.subSketches%2 != 0 {
 		t.Fatalf("subSketches must be even and >= 2 (got %d)", sketch.subSketches)
@@ -566,7 +570,7 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 		float64(len(truth))/float64(sketch.columns),
 	)
 
-	/*t.Log("all point-accuracy metrics below use the same exact key-count ground truth")
+	t.Log("all point-accuracy metrics below use the same exact key-count ground truth")
 	for _, minCount := range []uint64{1, 100} {
 		label := "all keys"
 		if minCount > 1 {
@@ -578,7 +582,7 @@ func TestSelfMendingTraceAccuracy(t *testing.T) {
 		accuracyReport(t, "cyclic-interleaved", evalMapError(t, cyclicInterleaved.EstimateString, truth, minCount))
 		accuracyReport(t, "round-robin-interleaved", evalMapError(t, roundRobinInterleaved.EstimateString, truth, minCount))
 		accuracyReport(t, "random-probe", evalMapError(t, randomProbe.EstimateString, truth, minCount))
-	}*/
+	}
 
 	var regularSamples, pairedSamples, cyclicInterleavedSamples uint64
 	var roundRobinInterleavedSamples uint64
@@ -853,6 +857,28 @@ func reportSelfMeasurement(
 		measuredWeightedEWMA, actual.weightedEWMA(), measuredWeightedEWMA-actual.weightedEWMA(),
 		measuredSamples, actual.total.samples,
 	)
+
+	// Cross-probing is a statistical estimate rather than an exact identity, but
+	// it should remain on the same order of magnitude as the observed collision
+	// error. A deliberately loose factor catches broken/random estimators without
+	// making the synthetic workload test brittle to hash variance.
+	assertWithinFactor(t, name+" average", measuredAverage, actual.total.average(), 4)
+	assertWithinFactor(t, name+" relative average", measuredRelative, actual.total.relativeAverage(), 4)
+	assertWithinFactor(t, name+" chronological EWMA", measuredEWMA, actual.total.ewma, 4)
+	assertWithinFactor(t, name+" weighted EWMA", measuredWeightedEWMA, actual.weightedEWMA(), 4)
+}
+
+func assertWithinFactor(t *testing.T, name string, got, want, factor float64) {
+	t.Helper()
+	if want == 0 {
+		if got != 0 {
+			t.Errorf("%s = %v, want 0", name, got)
+		}
+		return
+	}
+	if got < want/factor || got > want*factor {
+		t.Errorf("%s = %v, want within factor %.1f of %v", name, got, factor, want)
+	}
 }
 
 func evalMapError(

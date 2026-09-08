@@ -15,6 +15,7 @@ the root package.
 | Baseline | Category | Status |
 |---|---|---|
 | [`scream/`](scream/) | adjusting sketch size (per-series SCREAM HH-precision feedback) | implemented |
+| [`imc21/`](imc21/) | posterior batch Count-Min error bound (IMC 2021 Algorithm 1) | implemented |
 
 See each subdirectory's own README/doc.go for what it implements, what it
 simplifies relative to the original, and why.

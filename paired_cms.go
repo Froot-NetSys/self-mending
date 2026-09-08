@@ -22,9 +22,10 @@ var ErrPairedCMSNotImplementedMethod = errors.New("paired CMS method is not impl
 //
 // PairedCountMinSketch is not safe for concurrent writes.
 type PairedCountMinSketch struct {
-	row int
-	col int
-	n   int // number of logical paired cells: row*col
+	row   int
+	col   int
+	n     int // number of logical interleaved cells: row*col
+	lanes int
 
 	seed  uint64
 	pages [][]float64
@@ -45,9 +46,29 @@ func NewPairedCountMinSketch(
 	seed uint64,
 	globalMinCol int,
 ) (*PairedCountMinSketch, error) {
+	return newInterleavedCountMinSketch(
+		row, col, 2, seed, globalMinCol,
+	)
+}
+
+// newInterleavedCountMinSketch constructs a CMS whose corresponding logical
+// cells contain lanes adjacent counters. The exported paired constructor above
+// remains the two-lane specialization.
+func newInterleavedCountMinSketch(
+	row int,
+	col int,
+	lanes int,
+	seed uint64,
+	globalMinCol int,
+) (*PairedCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return nil, errors.New(
 			"PairedCountMinSketch New: row and col must be positive",
+		)
+	}
+	if lanes < 2 {
+		return nil, errors.New(
+			"PairedCountMinSketch New: lanes must be at least two",
 		)
 	}
 	if globalMinCol <= 0 {
@@ -75,7 +96,7 @@ func NewPairedCountMinSketch(
 		indexLevel(col, globalMinCol)
 
 	n := row * col
-	physicalCells := 2 * n
+	physicalCells := lanes * n
 	numberOfPages :=
 		(physicalCells + pageSizeFloats - 1) >> pageShift
 
@@ -90,6 +111,7 @@ func NewPairedCountMinSketch(
 		row:             row,
 		col:             col,
 		n:               n,
+		lanes:           lanes,
 		seed:            seed,
 		pages:           pages,
 		global_min_col:  globalMinCol,
@@ -123,9 +145,9 @@ func (s *PairedCountMinSketch) SetTimeRange(
 	s.max_time = maxTime
 }
 
-func validatePairedLane(lane int) {
-	if lane != 0 && lane != 1 {
-		panic("PairedCountMinSketch: lane must be 0 or 1")
+func (s *PairedCountMinSketch) validateLane(lane int) {
+	if lane < 0 || lane >= s.lanes {
+		panic("PairedCountMinSketch: lane is outside the interleaved group")
 	}
 }
 
@@ -186,12 +208,12 @@ func (s *PairedCountMinSketch) position(
 	s.positionFromBase(s.baseHash(key), positions)
 }
 
-// pairedCell returns the page and base offset for one logical paired cell.
-// Lane 0 is baseOffset and lane 1 is baseOffset+1.
-func (s *PairedCountMinSketch) pairedCell(
+// interleavedCell returns the page and offset for one lane of a logical cell.
+func (s *PairedCountMinSketch) interleavedCell(
 	logicalIndex int,
+	lane int,
 ) ([]float64, int) {
-	physicalIndex := logicalIndex << 1
+	physicalIndex := logicalIndex*s.lanes + lane
 
 	return s.pages[physicalIndex>>pageShift],
 		physicalIndex & pageMask
@@ -202,15 +224,15 @@ func (s *PairedCountMinSketch) cmProcessingAtPositions(
 	lane int,
 	delta float64,
 ) {
-	validatePairedLane(lane)
+	s.validateLane(lane)
 
 	rowBase := 0
 	for row := 0; row < s.row; row++ {
 		logicalIndex := rowBase + positions[row]
-		page, pairOffset :=
-			s.pairedCell(logicalIndex)
+		page, offset :=
+			s.interleavedCell(logicalIndex, lane)
 
-		page[pairOffset+lane] += delta
+		page[offset] += delta
 		rowBase += s.col
 	}
 }
@@ -225,20 +247,50 @@ func (s *PairedCountMinSketch) updateAndEstimateOtherAtPositions(
 	lane int,
 	delta float64,
 ) float64 {
-	validatePairedLane(lane)
+	return s.updateAndEstimateAtPositions(
+		positions, lane, lane^1, delta,
+	)
+}
 
-	otherLane := lane ^ 1
+// updateAndEstimateAtPositions updates one lane and estimates another lane at
+// the corresponding row positions. When the complete lane group is contained
+// in one page, each row needs only one page-table lookup.
+func (s *PairedCountMinSketch) updateAndEstimateAtPositions(
+	positions []int,
+	updateLane int,
+	estimateLane int,
+	delta float64,
+) float64 {
+	/*s.validateLane(updateLane)
+	s.validateLane(estimateLane)
+	if updateLane == estimateLane {
+		panic("PairedCountMinSketch: update and estimate lanes must differ")
+	}*/
+
 	minimumMagnitude := math.MaxFloat64
 	best := 0.0
 	rowBase := 0
 
 	for row := 0; row < s.row; row++ {
 		logicalIndex := rowBase + positions[row]
-		page, pairOffset :=
-			s.pairedCell(logicalIndex)
+		groupBase := logicalIndex * s.lanes
+		groupOffset := groupBase & pageMask
 
-		otherValue := page[pairOffset+otherLane]
-		page[pairOffset+lane] += delta
+		var otherValue float64
+		if groupOffset+s.lanes <= pageSizeFloats {
+			page := s.pages[groupBase>>pageShift]
+			otherValue = page[groupOffset+estimateLane]
+			page[groupOffset+updateLane] += delta
+		} else {
+			// Arbitrary lane counts can straddle a page. Keep those uncommon
+			// groups correct with independent counter resolution.
+			updatePage, updateOffset :=
+				s.interleavedCell(logicalIndex, updateLane)
+			estimatePage, estimateOffset :=
+				s.interleavedCell(logicalIndex, estimateLane)
+			otherValue = estimatePage[estimateOffset]
+			updatePage[updateOffset] += delta
+		}
 
 		if magnitude := AbsFloat64(otherValue); magnitude < minimumMagnitude {
 			minimumMagnitude = magnitude
@@ -255,7 +307,7 @@ func (s *PairedCountMinSketch) estimateAtPositions(
 	positions []int,
 	lane int,
 ) float64 {
-	validatePairedLane(lane)
+	s.validateLane(lane)
 
 	minimumMagnitude := math.MaxFloat64
 	best := 0.0
@@ -263,10 +315,10 @@ func (s *PairedCountMinSketch) estimateAtPositions(
 
 	for row := 0; row < s.row; row++ {
 		logicalIndex := rowBase + positions[row]
-		page, pairOffset :=
-			s.pairedCell(logicalIndex)
+		page, offset :=
+			s.interleavedCell(logicalIndex, lane)
 
-		value := page[pairOffset+lane]
+		value := page[offset]
 		if magnitude := AbsFloat64(value); magnitude < minimumMagnitude {
 			minimumMagnitude = magnitude
 			best = value

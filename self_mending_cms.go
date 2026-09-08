@@ -12,10 +12,25 @@ const (
 	EWMAUnseenAlpha = 0.01
 )
 
+// ProbePolicy selects which non-owning sub-sketch supplies an unseen-error
+// observation for an inserted key.
+type ProbePolicy uint8
+
+const (
+	// ProbeCyclicNext probes (source+1) modulo the number of sub-sketches.
+	// It preserves the original deterministic cycle behavior.
+	ProbeCyclicNext ProbePolicy = iota
+	// ProbeRandomOther pseudo-randomly selects any sub-sketch except source.
+	ProbeRandomOther
+)
+
 type SelfMendingCountMinSketch struct {
-	row       int
-	subCol    int
-	splitSeed uint32
+	row           int
+	subCol        int
+	splitSeed     uint32
+	probePolicy   ProbePolicy
+	probeSeed     uint64
+	probeSequence uint64
 
 	cm []CountMinSketch
 
@@ -44,11 +59,36 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
+	return NewSelfMeasuringCountMinSketchWithProbePolicy(
+		row, col, numSubSketches, seed, splitSeed, global_min_cms_col,
+		ProbeCyclicNext, 0,
+	)
+}
+
+// NewSelfMeasuringCountMinSketchWithProbePolicy constructs a self-measuring
+// sketch with an explicit cross-sub-sketch probing policy. probeSeed controls
+// the reproducible ProbeRandomOther sequence and is ignored by cyclic-next.
+func NewSelfMeasuringCountMinSketchWithProbePolicy(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	global_min_cms_col int,
+	probePolicy ProbePolicy,
+	probeSeed uint64,
+) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")
 	}
 	if numSubSketches <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: numSubSketches should be positive")
+	}
+	if probePolicy != ProbeCyclicNext && probePolicy != ProbeRandomOther {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: invalid probe policy")
+	}
+	if probePolicy == ProbeRandomOther && numSubSketches < 2 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: random-other probing requires at least two sub-sketches")
 	}
 	if col%numSubSketches != 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col should be divisible by numSubSketches")
@@ -81,10 +121,16 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 		cms[i] = cm
 	}
 
+	if probePolicy == ProbeCyclicNext {
+		probeSeed = 0
+	}
+
 	return SelfMendingCountMinSketch{
 		row:                   cms[0].Row(),
 		subCol:                cms[0].Col(),
 		splitSeed:             splitSeed,
+		probePolicy:           probePolicy,
+		probeSeed:             probeSeed,
 		cm:                    cms,
 		unseenSum:             make([]float64, numSubSketches),
 		unseenSamples:         make([]uint64, numSubSketches),
@@ -146,16 +192,42 @@ func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
 	return (idx + 1) % len(s.cm)
 }
 
+func randomOtherSketchIndex(h, seed, sequence uint64, source, count int) int {
+	// SplitMix64-style finalization gives each observation a reproducible,
+	// well-distributed choice, including repeated observations of the same key.
+	z := h ^ seed ^ ((sequence + 1) * goldenRatio64)
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+	z ^= z >> 31
+
+	target := int(z % uint64(count-1))
+	if target >= source {
+		target++
+	}
+	return target
+}
+
+func (s *SelfMendingCountMinSketch) probeSketchIndex(h uint64, source int) int {
+	if s.probePolicy == ProbeRandomOther {
+		target := randomOtherSketchIndex(
+			h, s.probeSeed, s.probeSequence, source, len(s.cm),
+		)
+		s.probeSequence++
+		return target
+	}
+	return s.nextSketchIndex(source)
+}
+
 func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta float64) {
 	// Hash the key exactly once; derive the split and every row column from it.
 	h := s.cm[0].baseHash(key)
 	idx := s.splitFromHash(h)
-	next := s.nextSketchIndex(idx)
+	probeIdx := s.probeSketchIndex(h, idx)
 
 	var posBuf [CM_ROW_NO]int
 	pos := posBuf[:s.row]
 	// All sub-sketches share the seed and width, so these columns are valid for
-	// both cm[idx] (where we insert) and cm[next] (which we probe for the unseen
+	// both cm[idx] (where we insert) and cm[probeIdx] (which we probe for the unseen
 	// error) without rehashing.
 	s.cm[idx].positionFromBase(h, pos)
 	s.cm[idx].cmProcessingAtPositions(pos, delta)
@@ -167,19 +239,19 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// whatever unit this sketch accumulates, which is exactly the unit of the
 	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
 	// mass for a sum sketch.
-	unseenError := s.cm[next].estimate(pos)
+	unseenError := s.cm[probeIdx].estimate(pos)
 
 	// General unseen error.
-	s.unseenSum[next] += unseenError
-	s.unseenSamples[next]++
+	s.unseenSum[probeIdx] += unseenError
+	s.unseenSamples[probeIdx]++
 
 	// Initialize from the first observation so a short, high-error window does
 	// not dilute its controller signal against an artificial zero history.
-	if s.unseenSamples[next] == 1 {
-		s.EWMAUnseenAvg[next] = unseenError
+	if s.unseenSamples[probeIdx] == 1 {
+		s.EWMAUnseenAvg[probeIdx] = unseenError
 	} else {
-		s.EWMAUnseenAvg[next] =
-			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
+		s.EWMAUnseenAvg[probeIdx] =
+			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[probeIdx]
 	}
 
 	// Global chronological EWMA. Unlike the per-sub-sketch EWMA, this uses
@@ -195,7 +267,7 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 			unseenError / float64(s.totalInsertedElements)
 	}
 
-	s.relativeUnseenSum[next] += relativeUnseenError
+	s.relativeUnseenSum[probeIdx] += relativeUnseenError
 }
 
 // RangeEstimate scores key across sketches without merging them.
@@ -401,13 +473,15 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	totalCol := s.subCol * len(s.cm)
 
 	// TODO - This invocation induces an unnecessary allocation (of the underlying sub-sketches)!!!
-	clone, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+	clone, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
 		s.row,
 		totalCol,
 		len(s.cm),
 		s.cm[0].seed,
 		s.splitSeed,
 		globalMinCMSCol,
+		s.probePolicy,
+		s.probeSeed,
 	)
 	if err != nil {
 		return SelfMendingCountMinSketch{}, err
@@ -431,6 +505,7 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	}
 	clone.totalInsertedElements = s.totalInsertedElements
 	clone.totalEWMAUnseenAvg = s.totalEWMAUnseenAvg
+	clone.probeSequence = s.probeSequence
 	return clone, nil
 }
 

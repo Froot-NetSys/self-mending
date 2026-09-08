@@ -47,6 +47,139 @@ func TestSelfMendingSplitDeterministic(t *testing.T) {
 	}
 }
 
+func TestProbeCyclicNextIsDefault(t *testing.T) {
+	s := testNewSelfMendingCMS(t, 2, 16, 4, testSeed, 12345, 8)
+	defer s.FreeCountSketch()
+
+	h := s.cm[0].baseHash("key")
+	for source := 0; source < s.NumSubSketches(); source++ {
+		if got, want := s.probeSketchIndex(h, source), (source+1)%s.NumSubSketches(); got != want {
+			t.Fatalf("probe from %d = %d, want %d", source, got, want)
+		}
+	}
+	if s.probeSequence != 0 {
+		t.Fatalf("cyclic-next advanced random sequence to %d", s.probeSequence)
+	}
+}
+
+func TestProbeRandomOtherExcludesSourceAndCoversPeers(t *testing.T) {
+	newRandom := func() SelfMendingCountMinSketch {
+		s, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
+			2, 16, 4, testSeed, 12345, 8, ProbeRandomOther, 9876,
+		)
+		if err != nil {
+			t.Fatalf("NewSelfMeasuringCountMinSketchWithProbePolicy: %v", err)
+		}
+		return s
+	}
+
+	a, b := newRandom(), newRandom()
+	defer a.FreeCountSketch()
+	defer b.FreeCountSketch()
+
+	h := a.cm[0].baseHash("repeated-key")
+	const source = 2
+	seen := make(map[int]bool)
+	for i := 0; i < 256; i++ {
+		gotA := a.probeSketchIndex(h, source)
+		gotB := b.probeSketchIndex(h, source)
+		if gotA != gotB {
+			t.Fatalf("seeded random policy diverged at sample %d: %d != %d", i, gotA, gotB)
+		}
+		if gotA == source || gotA < 0 || gotA >= a.NumSubSketches() {
+			t.Fatalf("random probe target %d is invalid for source %d", gotA, source)
+		}
+		seen[gotA] = true
+	}
+	if len(seen) != a.NumSubSketches()-1 {
+		t.Fatalf("random probing reached %d peers, want %d", len(seen), a.NumSubSketches()-1)
+	}
+}
+
+func TestProbeRandomOtherCloneContinuesSequence(t *testing.T) {
+	s, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
+		2, 16, 4, testSeed, 12345, 8, ProbeRandomOther, 9876,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.FreeCountSketch()
+
+	h := s.cm[0].baseHash("repeated-key")
+	for i := 0; i < 17; i++ {
+		s.probeSketchIndex(h, 2)
+	}
+	clone, err := s.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clone.FreeCountSketch()
+
+	for i := 0; i < 64; i++ {
+		if got, want := clone.probeSketchIndex(h, 2), s.probeSketchIndex(h, 2); got != want {
+			t.Fatalf("clone sequence diverged at %d: got %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestProbePolicyMergeStateAndValidation(t *testing.T) {
+	newSketch := func(policy ProbePolicy, seed uint64) SelfMendingCountMinSketch {
+		s, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
+			2, 16, 4, testSeed, 12345, 8, policy, seed,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	a, b := newSketch(ProbeRandomOther, 99), newSketch(ProbeRandomOther, 99)
+	defer a.FreeCountSketch()
+	defer b.FreeCountSketch()
+	h := a.cm[0].baseHash("key")
+	for i := 0; i < 3; i++ {
+		a.probeSketchIndex(h, 0)
+	}
+	for i := 0; i < 5; i++ {
+		b.probeSketchIndex(h, 0)
+	}
+	merged, err := Merge([]SelfMendingCountMinSketch{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer merged.FreeCountSketch()
+	if merged.probePolicy != ProbeRandomOther || merged.probeSeed != 99 || merged.probeSequence != 8 {
+		t.Fatalf("merged probe state = (%v,%d,%d), want (%v,99,8)", merged.probePolicy, merged.probeSeed, merged.probeSequence, ProbeRandomOther)
+	}
+
+	differentSeed := newSketch(ProbeRandomOther, 100)
+	defer differentSeed.FreeCountSketch()
+	if _, err := Merge([]SelfMendingCountMinSketch{a, differentSeed}); err == nil {
+		t.Fatal("merge with different random probe seeds succeeded")
+	}
+	differentPolicy := newSketch(ProbeCyclicNext, 123)
+	defer differentPolicy.FreeCountSketch()
+	if differentPolicy.probeSeed != 0 {
+		t.Fatalf("ignored cyclic-next seed was not canonicalized: %d", differentPolicy.probeSeed)
+	}
+	if _, err := Merge([]SelfMendingCountMinSketch{a, differentPolicy}); err == nil {
+		t.Fatal("merge with different probe policies succeeded")
+	}
+}
+
+func TestProbePolicyValidation(t *testing.T) {
+	if _, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
+		2, 8, 2, testSeed, 12345, 4, ProbePolicy(99), 1,
+	); err == nil {
+		t.Fatal("invalid probe policy error = nil")
+	}
+	if _, err := NewSelfMeasuringCountMinSketchWithProbePolicy(
+		2, 4, 1, testSeed, 12345, 4, ProbeRandomOther, 1,
+	); err == nil {
+		t.Fatal("random-other with one sub-sketch error = nil")
+	}
+}
+
 func TestSelfMendingBasicCount(t *testing.T) {
 	seeds := testSeed
 	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, seeds, 777, CM_MIN_COL_NO)

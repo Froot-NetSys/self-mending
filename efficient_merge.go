@@ -96,6 +96,7 @@ func mergeSelfMendingCountMinSketchesWithLatency(a *SelfMendingCountMinSketch, b
 		b.totalInsertedElements,
 	)
 	a.totalInsertedElements += b.totalInsertedElements
+	a.probeSequence += b.probeSequence
 
 	return nil
 }
@@ -164,6 +165,12 @@ func validateMergeableSelfMendingSketchesIgnoringCol(a, b SelfMendingCountMinSke
 	}
 	if a.splitSeed != b.splitSeed {
 		return errors.New("self_mending: SelfMending merge requires matching split seed")
+	}
+	if a.probePolicy != b.probePolicy {
+		return errors.New("self_mending: SelfMending merge requires matching probe policy")
+	}
+	if a.probePolicy == ProbeRandomOther && a.probeSeed != b.probeSeed {
+		return errors.New("self_mending: SelfMending merge requires matching random probe seed")
 	}
 	if len(a.cm) != len(b.cm) {
 		return errors.New("self_mending: SelfMending merge requires matching sub-sketch count")

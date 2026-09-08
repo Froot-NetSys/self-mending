@@ -79,6 +79,7 @@ func mergeSelfMendingCountMinSketchesSameSize(
 		b.totalInsertedElements,
 	)
 	a.totalInsertedElements += b.totalInsertedElements
+	a.probeSequence += b.probeSequence
 
 	return nil
 }
@@ -175,13 +176,15 @@ func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfM
 	totalCol := src.SubSketchCol() * numSubSketches
 	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches
 
-	return NewSelfMeasuringCountMinSketchWithSubSketches(
+	return NewSelfMeasuringCountMinSketchWithProbePolicy(
 		src.Row(),
 		totalCol,
 		numSubSketches,
 		src.cm[0].seed,
 		src.splitSeed,
 		globalMinCMSCol,
+		src.probePolicy,
+		src.probeSeed,
 	)
 }
 
@@ -219,6 +222,12 @@ func validateMergeableSelfMendingSketches(a, b SelfMendingCountMinSketch) error 
 	}
 	if a.splitSeed != b.splitSeed {
 		return errors.New("self_mending: SelfMending merge requires matching split seed")
+	}
+	if a.probePolicy != b.probePolicy {
+		return errors.New("self_mending: SelfMending merge requires matching probe policy")
+	}
+	if a.probePolicy == ProbeRandomOther && a.probeSeed != b.probeSeed {
+		return errors.New("self_mending: SelfMending merge requires matching random probe seed")
 	}
 	if len(a.cm) != len(b.cm) {
 		return errors.New("self_mending: SelfMending merge requires matching sub-sketch count")

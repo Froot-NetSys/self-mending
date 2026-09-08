@@ -73,6 +73,9 @@ func TestManagerSeriesUnseenErrorMatchesWindowMean(t *testing.T) {
 	if avg, ok := m.WeightedAvgUnseenError(id); !ok || avg < 0 {
 		t.Errorf("WeightedAvgUnseenError = (%v, %v), want (>=0, true)", avg, ok)
 	}
+	if relative, ok := m.WeightedAvgEWMARelativeUnseenError(id); !ok || relative < 0 {
+		t.Errorf("WeightedAvgEWMARelativeUnseenError = (%v, %v), want (>=0, true)", relative, ok)
+	}
 }
 
 func TestManagerSeriesUnseenErrorUnknown(t *testing.T) {
@@ -82,6 +85,9 @@ func TestManagerSeriesUnseenErrorUnknown(t *testing.T) {
 	}
 	if v, ok := m.WeightedAvgEWMAUnseenError("nope"); ok || v != 0 {
 		t.Errorf("unknown series = (%v, %v), want (0, false)", v, ok)
+	}
+	if v, ok := m.WeightedAvgEWMARelativeUnseenError("nope"); ok || v != 0 {
+		t.Errorf("unknown relative series = (%v, %v), want (0, false)", v, ok)
 	}
 }
 
@@ -122,5 +128,8 @@ func TestIndexSeriesUnseenError(t *testing.T) {
 	// Unknown series.
 	if v, ok := ps.WeightedAvgEWMAUnseenError(labels.FromStrings("__name__", "absent")); ok || v != 0 {
 		t.Errorf("unknown series = (%v, %v), want (0, false)", v, ok)
+	}
+	if relative, ok := ps.WeightedAvgEWMARelativeUnseenError(lset); !ok || relative < 0 {
+		t.Errorf("relative series error = (%v, %v), want (>=0, true)", relative, ok)
 	}
 }

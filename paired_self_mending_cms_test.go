@@ -39,6 +39,36 @@ func TestPairedSelfMendingSubSketchEWMAStartsFromFirstSample(t *testing.T) {
 	}
 }
 
+func TestPairedRelativeErrorIsInvariantToDeltaScale(t *testing.T) {
+	newSketch := func() *PairedSelfMendingCountMinSketch {
+		s, err := NewPairedSelfMendingCountMinSketch(1, 2, 2, testSeed, 31337, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	base, scaled := newSketch(), newSketch()
+	defer base.FreeCountSketch()
+	defer scaled.FreeCountSketch()
+
+	keys := [2]string{}
+	for candidate := 0; keys[0] == "" || keys[1] == ""; candidate++ {
+		key := strconv.Itoa(candidate)
+		index := base.splitIndex(key)
+		if keys[index] == "" {
+			keys[index] = key
+		}
+	}
+	for i, delta := range []float64{2, 7, 3, 11} {
+		key := keys[i%2]
+		base.SelfMendingCMProcessing(key, delta)
+		scaled.SelfMendingCMProcessing(key, 100*delta)
+	}
+	if got, want := scaled.WeightedAvgRelativeUnseenError(), base.WeightedAvgRelativeUnseenError(); math.Abs(got-want) > 1e-12 {
+		t.Fatalf("WeightedAvgRelativeUnseenError = %v after scaling, want %v", got, want)
+	}
+}
+
 func TestOriginalPairedAndCyclicInterleavedProbeDifferentNeighbors(t *testing.T) {
 	paired, err := NewPairedSelfMendingCountMinSketch(
 		1, 4, 4, testSeed, 31337, 4,

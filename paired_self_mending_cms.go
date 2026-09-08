@@ -33,6 +33,7 @@ type selfMendingProbeMode uint8
 const (
 	probePairedPartner selfMendingProbeMode = iota
 	probeCyclicNext
+	probeRoundRobin
 )
 
 // CyclicInterleavedSelfMendingCountMinSketch stores every logical sub-sketch
@@ -40,6 +41,13 @@ const (
 // implementation keeps its reporting and query API identical to the original
 // paired design while the constructors remain explicit benchmark choices.
 type CyclicInterleavedSelfMendingCountMinSketch struct {
+	*PairedSelfMendingCountMinSketch
+}
+
+// RoundRobinInterleavedSelfMendingCountMinSketch stores every logical
+// sub-sketch lane in one interleaved counter group. For each source sub-sketch,
+// successive insertions probe every other sub-sketch in cyclic order.
+type RoundRobinInterleavedSelfMendingCountMinSketch struct {
 	*PairedSelfMendingCountMinSketch
 }
 
@@ -85,6 +93,32 @@ func NewCyclicInterleavedSelfMendingCountMinSketch(
 		return nil, err
 	}
 	return &CyclicInterleavedSelfMendingCountMinSketch{
+		PairedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+func NewRoundRobinInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*RoundRobinInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newGroupedSelfMendingCountMinSketch(
+		row,
+		col,
+		numSubSketches,
+		numSubSketches,
+		probeRoundRobin,
+		seed,
+		splitSeed,
+		globalMinCMSCol,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &RoundRobinInterleavedSelfMendingCountMinSketch{
 		PairedSelfMendingCountMinSketch: common,
 	}, nil
 }
@@ -229,10 +263,22 @@ func groupAndLane(sketchIndex int, lanesPerGroup int) (
 func (s *PairedSelfMendingCountMinSketch) probeIndex(
 	sketchIndex int,
 ) int {
-	if s.probeMode == probeCyclicNext {
+	switch s.probeMode {
+	case probeCyclicNext:
 		return (sketchIndex + 1) % s.numSubSketches
+	case probeRoundRobin:
+		// This is evaluated before insertedElements[sketchIndex] is
+		// incremented. The first insertion therefore probes the immediate
+		// cyclic neighbor, then later insertions visit every other sketch.
+		probeOffset := 1 + int(
+			s.insertedElements[sketchIndex]%
+				uint64(s.numSubSketches-1),
+		)
+		return (sketchIndex + probeOffset) %
+			s.numSubSketches
+	default:
+		return sketchIndex ^ 1
 	}
-	return sketchIndex ^ 1
 }
 
 // SelfMendingCMProcessing inserts delta into the selected sub-sketch and probes
@@ -286,16 +332,16 @@ func (s *PairedSelfMendingCountMinSketch) SelfMendingCMProcessing(
 }
 
 func (s *PairedSelfMendingCountMinSketch) recordUnseenError(
-	partnerIndex int,
+	probeIndex int,
 	unseenError float64,
 ) {
-	s.unseenSum[partnerIndex] += unseenError
-	s.unseenSamples[partnerIndex]++
+	s.unseenSum[probeIndex] += unseenError
+	s.unseenSamples[probeIndex]++
 
-	s.ewmaUnseenAvg[partnerIndex] =
+	s.ewmaUnseenAvg[probeIndex] =
 		EWMAUnseenAlpha*unseenError +
 			(1-EWMAUnseenAlpha)*
-				s.ewmaUnseenAvg[partnerIndex]
+				s.ewmaUnseenAvg[probeIndex]
 
 	s.totalEWMAUnseenAvg =
 		EWMAUnseenAlpha*unseenError +
@@ -309,7 +355,7 @@ func (s *PairedSelfMendingCountMinSketch) recordUnseenError(
 				float64(s.totalInsertedElements)
 	}
 
-	s.relativeUnseenSum[partnerIndex] +=
+	s.relativeUnseenSum[probeIndex] +=
 		relativeUnseenError
 }
 

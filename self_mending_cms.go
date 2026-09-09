@@ -173,10 +173,14 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
-	// Per-sub-sketch EWMA, using the same zero-initialized recurrence as the
-	// global chronological EWMA below.
-	s.EWMAUnseenAvg[next] =
-		EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
+	// Initialize from the first observation so a short, high-error window does
+	// not dilute its controller signal against an artificial zero history.
+	if s.unseenSamples[next] == 1 {
+		s.EWMAUnseenAvg[next] = unseenError
+	} else {
+		s.EWMAUnseenAvg[next] =
+			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
+	}
 
 	// Global chronological EWMA. Unlike the per-sub-sketch EWMA, this uses
 	// a zero-initialized recurrence so ordered sketches can be merged exactly.

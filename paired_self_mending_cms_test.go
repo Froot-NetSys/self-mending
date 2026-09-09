@@ -1,11 +1,12 @@
 package self_mending
 
 import (
+	"math"
 	"strconv"
 	"testing"
 )
 
-func TestPairedSelfMendingSubSketchEWMAStartsFromZero(t *testing.T) {
+func TestPairedSelfMendingSubSketchEWMAStartsFromFirstSample(t *testing.T) {
 	sketch, err := NewPairedSelfMendingCountMinSketch(
 		1, 2, 2, testSeed, 31337, 2,
 	)
@@ -32,14 +33,9 @@ func TestPairedSelfMendingSubSketchEWMAStartsFromZero(t *testing.T) {
 		sketch.SelfMendingCMProcessing(keys[0], 1)
 	}
 
-	wantEWMA := 0.0
-	for i := 0; i < 2; i++ {
-		wantEWMA =
-			EWMAUnseenAlpha*3 +
-				(1-EWMAUnseenAlpha)*wantEWMA
-	}
-	if got := sketch.EWMAUnseenError(1); got != wantEWMA {
-		t.Errorf("EWMA unseen error for sub-sketch 1 = %v, want zero-initialized %v", got, wantEWMA)
+	wantEWMA := 3.0
+	if got := sketch.EWMAUnseenError(1); math.Abs(got-wantEWMA) > 1e-12 {
+		t.Errorf("EWMA unseen error for sub-sketch 1 = %v, want first-sample initialized %v", got, wantEWMA)
 	}
 }
 

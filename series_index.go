@@ -359,23 +359,35 @@ func (ps *SelfMendingSketches) WindowStatsAt(lset labels.Labels, t int64) (Windo
 // in SelfMendingCMProcessing, so it is available even for an insertion-only
 // workload. The bool is false if the series is unknown or has no samples.
 func (ps *SelfMendingSketches) WeightedAvgEWMAUnseenError(lset labels.Labels) (float64, bool) {
-	return ps.seriesUnseenError(lset, true)
+	return ps.seriesUnseenError(lset, true, false)
 }
 
 // WeightedAvgUnseenError is WeightedAvgEWMAUnseenError using the running-average
 // unseen error instead of the EWMA.
 func (ps *SelfMendingSketches) WeightedAvgUnseenError(lset labels.Labels) (float64, bool) {
-	return ps.seriesUnseenError(lset, false)
+	return ps.seriesUnseenError(lset, false, false)
 }
 
-func (ps *SelfMendingSketches) seriesUnseenError(lset labels.Labels, ewma bool) (float64, bool) {
+// WeightedAvgEWMARelativeUnseenError returns the dimensionless EWMA relative
+// unseen error for the retained windows of lset.
+func (ps *SelfMendingSketches) WeightedAvgEWMARelativeUnseenError(lset labels.Labels) (float64, bool) {
+	return ps.seriesUnseenError(lset, true, true)
+}
+
+// WeightedAvgRelativeUnseenError returns the running-average relative unseen
+// error for the retained windows of lset.
+func (ps *SelfMendingSketches) WeightedAvgRelativeUnseenError(lset labels.Labels) (float64, bool) {
+	return ps.seriesUnseenError(lset, false, true)
+}
+
+func (ps *SelfMendingSketches) seriesUnseenError(lset labels.Labels, ewma, relative bool) (float64, bool) {
 	s := ps.series.getByHash(lset.Hash(), lset)
 	if s == nil || s.windows == nil {
 		return 0, false
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	return seriesUnseenError(s.windows, ewma)
+	return seriesUnseenError(s.windows, ewma, relative)
 }
 
 // OldestTimestamp returns the first timestamp ingested for series lset, or

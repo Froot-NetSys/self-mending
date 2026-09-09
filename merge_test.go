@@ -1,6 +1,7 @@
 package self_mending
 
 import (
+	"math"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -565,5 +566,37 @@ func TestMergeReconcilesTimeBounds(t *testing.T) {
 		if got := merged.cm[i].max_time; got != 300 {
 			t.Fatalf("merged cm[%d] max_time = %d, want 300", i, got)
 		}
+	}
+}
+
+func TestMergeFirstInitializedEWMAComposesChronologically(t *testing.T) {
+	evaluate := func(values []float64, firstInitialized bool) float64 {
+		if len(values) == 0 {
+			return 0
+		}
+		value := 0.0
+		start := 0
+		if firstInitialized {
+			value = values[0]
+			start = 1
+		}
+		for _, sample := range values[start:] {
+			value = EWMAUnseenAlpha*sample + (1-EWMAUnseenAlpha)*value
+		}
+		return value
+	}
+
+	a := []float64{0.2, 0.4}
+	b := []float64{0.7, 0.1, 0.9}
+	gotFirst, gotZero := mergeFirstInitializedEWMA(
+		evaluate(a, true), evaluate(a, false), uint64(len(a)),
+		evaluate(b, true), evaluate(b, false), uint64(len(b)),
+	)
+	all := append(append([]float64{}, a...), b...)
+	if want := evaluate(all, true); math.Abs(gotFirst-want) > 1e-12 {
+		t.Fatalf("merged first-initialized EWMA = %v, want chronological %v", gotFirst, want)
+	}
+	if want := evaluate(all, false); math.Abs(gotZero-want) > 1e-12 {
+		t.Fatalf("merged zero-initialized EWMA = %v, want chronological %v", gotZero, want)
 	}
 }

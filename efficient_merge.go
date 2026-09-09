@@ -85,6 +85,14 @@ func mergeSelfMendingCountMinSketchesWithLatency(a *SelfMendingCountMinSketch, b
 			b.EWMAUnseenAvg[i],
 			b.unseenSamples[i],
 		)
+		a.EWMARelativeUnseenAvg[i], a.ewmaRelativeUnseenZero[i] = mergeFirstInitializedEWMA(
+			a.EWMARelativeUnseenAvg[i],
+			a.ewmaRelativeUnseenZero[i],
+			a.unseenSamples[i],
+			b.EWMARelativeUnseenAvg[i],
+			b.ewmaRelativeUnseenZero[i],
+			b.unseenSamples[i],
+		)
 		// Keep this after the EWMA merge because the calculation above
 		// needs the original sample counts.
 		a.unseenSamples[i] += b.unseenSamples[i]
@@ -97,6 +105,7 @@ func mergeSelfMendingCountMinSketchesWithLatency(a *SelfMendingCountMinSketch, b
 	)
 	a.totalInsertedElements += b.totalInsertedElements
 	a.probeSequence += b.probeSequence
+	a.totalInsertedMass += b.totalInsertedMass
 
 	return nil
 }
@@ -178,11 +187,15 @@ func validateMergeableSelfMendingSketchesIgnoringCol(a, b SelfMendingCountMinSke
 	if len(a.unseenSum) != len(a.cm) ||
 		len(a.unseenSamples) != len(a.cm) ||
 		len(a.EWMAUnseenAvg) != len(a.cm) ||
+		len(a.EWMARelativeUnseenAvg) != len(a.cm) ||
+		len(a.ewmaRelativeUnseenZero) != len(a.cm) ||
 		len(a.insertedElements) != len(a.cm) ||
 		len(a.relativeUnseenSum) != len(a.cm) ||
 		len(b.unseenSum) != len(b.cm) ||
 		len(b.unseenSamples) != len(b.cm) ||
 		len(b.EWMAUnseenAvg) != len(b.cm) ||
+		len(b.EWMARelativeUnseenAvg) != len(b.cm) ||
+		len(b.ewmaRelativeUnseenZero) != len(b.cm) ||
 		len(b.insertedElements) != len(b.cm) ||
 		len(b.relativeUnseenSum) != len(b.cm) {
 		return errors.New(

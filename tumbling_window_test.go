@@ -257,6 +257,35 @@ func TestProportionalControllerFactor(t *testing.T) {
 	}
 }
 
+func TestProportionalRelativeControllerFactor(t *testing.T) {
+	c := proportionalRelativeErrController{target: 0.02, minFactor: 0.1, maxFactor: 10}
+	cases := []struct {
+		name string
+		prev WindowStats
+		want int
+	}{
+		{"grow 2x", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMARelativeUnseenError: 0.04}, 200},
+		{"shrink half", WindowStats{Col: 100, Samples: 1, WeightedAvgEWMARelativeUnseenError: 0.01}, 50},
+		{"empty holds", WindowStats{Col: 100, Samples: 0, WeightedAvgEWMARelativeUnseenError: 1}, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.NextCol(tc.prev); got != tc.want {
+				t.Errorf("NextCol = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTargetRelativeErrorSelectsRelativeDefaultController(t *testing.T) {
+	cfg := baseConfig()
+	cfg.TargetRelativeError = 0.01
+	m := newManager(t, cfg)
+	if _, ok := m.cfg.Adapt.(relativeTargetErrController); !ok {
+		t.Fatalf("default Adapt = %T, want relativeTargetErrController", m.cfg.Adapt)
+	}
+}
+
 // TestProportionalControllerAdapts wires the proportional controller into a
 // manager and confirms a high-collision window widens the next one.
 func TestProportionalControllerAdapts(t *testing.T) {
@@ -279,6 +308,29 @@ func TestProportionalControllerAdapts(t *testing.T) {
 	cur, _ := m.CurrentWindow("s")
 	if cur.stats().Col <= cfg.InitCol {
 		t.Fatalf("expected widened next window (>%d), got %d", cfg.InitCol, cur.stats().Col)
+	}
+}
+
+func TestProportionalRelativeControllerAdapts(t *testing.T) {
+	cfg := baseConfig()
+	cfg.InitCol = 8
+	cfg.GlobalMinCMSCol = 8
+	cfg.MaxCol = 4096
+	cfg.TargetRelativeError = 0.0001
+	cfg.Adapt = NewProportionalRelativeErrController(cfg.TargetRelativeError, 0, 0)
+	m := newManager(t, cfg)
+
+	for i := 0; i < 2000; i++ {
+		if err := m.Insert("s", 0, float64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Insert("s", 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := m.CurrentWindow("s")
+	if cur.stats().Col <= cfg.InitCol {
+		t.Fatalf("expected relative-error controller to widen next window (>%d), got %d", cfg.InitCol, cur.stats().Col)
 	}
 }
 

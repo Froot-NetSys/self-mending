@@ -46,13 +46,16 @@ type SelfMendingCountMinSketch struct {
 
 	cm []CountMinSketch
 
-	unseenSum             []float64
-	unseenSamples         []uint64
-	EWMAUnseenAvg         []float64
-	insertedElements      []uint64
-	relativeUnseenSum     []float64
-	totalInsertedElements uint64
-	totalEWMAUnseenAvg    float64
+	unseenSum              []float64
+	unseenSamples          []uint64
+	EWMAUnseenAvg          []float64
+	EWMARelativeUnseenAvg  []float64
+	ewmaRelativeUnseenZero []float64
+	insertedElements       []uint64
+	relativeUnseenSum      []float64
+	totalInsertedElements  uint64
+	totalInsertedMass      float64
+	totalEWMAUnseenAvg     float64
 }
 
 func NewSelfMeasuringCountMinSketch(
@@ -138,19 +141,22 @@ func NewSelfMeasuringCountMinSketchWithProbePolicy(
 	}
 
 	return SelfMendingCountMinSketch{
-		row:                   cms[0].Row(),
-		subCol:                cms[0].Col(),
-		splitSeed:             splitSeed,
-		probePolicy:           probePolicy,
-		probeSeed:             probeSeed,
-		cm:                    cms,
-		unseenSum:             make([]float64, numSubSketches),
-		unseenSamples:         make([]uint64, numSubSketches),
-		EWMAUnseenAvg:         make([]float64, numSubSketches),
-		insertedElements:      make([]uint64, numSubSketches),
-		relativeUnseenSum:     make([]float64, numSubSketches),
-		totalInsertedElements: 0,
-		totalEWMAUnseenAvg:    0,
+		probePolicy:            probePolicy,
+		probeSeed:              probeSeed,
+		row:                    cms[0].Row(),
+		subCol:                 cms[0].Col(),
+		splitSeed:              splitSeed,
+		cm:                     cms,
+		unseenSum:              make([]float64, numSubSketches),
+		unseenSamples:          make([]uint64, numSubSketches),
+		EWMAUnseenAvg:          make([]float64, numSubSketches),
+		EWMARelativeUnseenAvg:  make([]float64, numSubSketches),
+		ewmaRelativeUnseenZero: make([]float64, numSubSketches),
+		insertedElements:       make([]uint64, numSubSketches),
+		relativeUnseenSum:      make([]float64, numSubSketches),
+		totalInsertedElements:  0,
+		totalInsertedMass:      0,
+		totalEWMAUnseenAvg:     0,
 	}, nil
 }
 
@@ -245,6 +251,11 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	s.cm[idx].cmProcessingAtPositions(pos, delta)
 	s.insertedElements[idx]++
 	s.totalInsertedElements++
+	// CMS's additive error envelope is measured against ||a||_1. For the usual
+	// non-negative stream this is simply sum(delta); using the magnitude keeps
+	// the normalization meaningful for callers that nevertheless pass signed
+	// updates (although the classic one-sided CMS guarantee no longer applies).
+	s.totalInsertedMass += AbsFloat64(delta)
 
 	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
 	// mass at these positions: the self-measured unseen error. It is expressed in
@@ -265,15 +276,26 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	s.totalEWMAUnseenAvg =
 		updateEWMA(s.totalEWMAUnseenAvg, unseenError, s.totalInsertedElements)
 
-	// Relative unseen error, normalized by the number of elements inserted
-	// into the entire self-mending structure so far.
+	// Relative unseen error, normalized by the L1 mass inserted into the entire
+	// self-mending structure so far. For a frequency sketch delta=1, so this is
+	// identical to normalization by the insertion count; for a sum sketch it is
+	// unit-invariant across workloads with different value scales.
 	relativeUnseenError := 0.0
-	if s.totalInsertedElements > 0 {
-		relativeUnseenError =
-			unseenError / float64(s.totalInsertedElements)
+	if s.totalInsertedMass > 0 {
+		relativeUnseenError = AbsFloat64(unseenError) / s.totalInsertedMass
 	}
 
 	s.relativeUnseenSum[probeIdx] += relativeUnseenError
+	if s.unseenSamples[probeIdx] == 1 {
+		s.EWMARelativeUnseenAvg[probeIdx] = relativeUnseenError
+	} else {
+		s.EWMARelativeUnseenAvg[probeIdx] =
+			EWMAUnseenAlpha*relativeUnseenError +
+				(1-EWMAUnseenAlpha)*s.EWMARelativeUnseenAvg[probeIdx]
+	}
+	s.ewmaRelativeUnseenZero[probeIdx] =
+		EWMAUnseenAlpha*relativeUnseenError +
+			(1-EWMAUnseenAlpha)*s.ewmaRelativeUnseenZero[probeIdx]
 }
 
 // RangeEstimate scores key across sketches without merging them.
@@ -368,6 +390,13 @@ func (s SelfMendingCountMinSketch) AvgRelativeUnseenError(sketchIndex int) float
 	return s.relativeUnseenSum[sketchIndex] / float64(s.unseenSamples[sketchIndex])
 }
 
+func (s SelfMendingCountMinSketch) EWMARelativeUnseenError(sketchIndex int) float64 {
+	if !s.validSketchIndex(sketchIndex) || s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+	return s.EWMARelativeUnseenAvg[sketchIndex]
+}
+
 func (s SelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
 	var totalSamples uint64
 	var unseenTotalSum float64
@@ -428,6 +457,25 @@ func (s SelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() float64 {
 	return totalRelativeError / float64(totalSamples)
 }
 
+func (s SelfMendingCountMinSketch) WeightedAvgEWMARelativeUnseenError() float64 {
+	var weightedSum float64
+	var totalSamples uint64
+
+	for i := range s.cm {
+		samples := s.unseenSamples[i]
+		if samples == 0 {
+			continue
+		}
+		weightedSum += s.EWMARelativeUnseenError(i) * float64(samples)
+		totalSamples += samples
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalSamples)
+}
+
 func (s SelfMendingCountMinSketch) AvgUnseenErrorCMS1() float64 {
 	return s.AvgUnseenError(cms1)
 }
@@ -469,6 +517,8 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	if len(s.unseenSum) != len(s.cm) ||
 		len(s.unseenSamples) != len(s.cm) ||
 		len(s.EWMAUnseenAvg) != len(s.cm) ||
+		len(s.EWMARelativeUnseenAvg) != len(s.cm) ||
+		len(s.ewmaRelativeUnseenZero) != len(s.cm) ||
 		len(s.insertedElements) != len(s.cm) ||
 		len(s.relativeUnseenSum) != len(s.cm) {
 		return SelfMendingCountMinSketch{},
@@ -506,10 +556,13 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		clone.unseenSum[i] = s.unseenSum[i]
 		clone.unseenSamples[i] = s.unseenSamples[i]
 		clone.EWMAUnseenAvg[i] = s.EWMAUnseenAvg[i]
+		clone.EWMARelativeUnseenAvg[i] = s.EWMARelativeUnseenAvg[i]
+		clone.ewmaRelativeUnseenZero[i] = s.ewmaRelativeUnseenZero[i]
 		clone.insertedElements[i] = s.insertedElements[i]
 		clone.relativeUnseenSum[i] = s.relativeUnseenSum[i]
 	}
 	clone.totalInsertedElements = s.totalInsertedElements
+	clone.totalInsertedMass = s.totalInsertedMass
 	clone.totalEWMAUnseenAvg = s.totalEWMAUnseenAvg
 	clone.probeSequence = s.probeSequence
 	return clone, nil

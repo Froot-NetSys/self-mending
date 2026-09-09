@@ -297,6 +297,90 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	}
 }
 
+func TestRelativeUnseenErrorUsesInsertedMassAndTracksEWMA(t *testing.T) {
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, testSeed, 31337, 2)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.FreeCountSketch()
+
+	a := findKeyWithSplit(s, cms1)
+	b := findKeyWithSplit(s, cms2)
+
+	// b contributes eight units of mass. When a is inserted, probing b's
+	// one-column sub-sketch observes eight units against ten total units.
+	s.SelfMendingCMProcessing(b, 8)
+	s.SelfMendingCMProcessing(a, 2)
+
+	if got, want := s.totalInsertedMass, 10.0; got != want {
+		t.Fatalf("totalInsertedMass = %v, want %v", got, want)
+	}
+	if got, want := s.AvgRelativeUnseenError(cms2), 0.8; got != want {
+		t.Fatalf("AvgRelativeUnseenError(cms2) = %v, want %v", got, want)
+	}
+	if got, want := s.EWMARelativeUnseenError(cms2), 0.8; got != want {
+		t.Fatalf("EWMARelativeUnseenError(cms2) = %v, want %v", got, want)
+	}
+	// One zero observation for cms1 and one 0.8 observation for cms2.
+	if got, want := s.WeightedAvgEWMARelativeUnseenError(), 0.4; got != want {
+		t.Fatalf("WeightedAvgEWMARelativeUnseenError = %v, want %v", got, want)
+	}
+}
+
+func TestRelativeUnseenErrorUsesAbsoluteMassForSignedDelta(t *testing.T) {
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, testSeed, 31337, 2)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.FreeCountSketch()
+
+	a := findKeyWithSplit(s, cms1)
+	b := findKeyWithSplit(s, cms2)
+	s.SelfMendingCMProcessing(b, -8)
+	s.SelfMendingCMProcessing(a, 2)
+
+	if got, want := s.totalInsertedMass, 10.0; got != want {
+		t.Fatalf("totalInsertedMass = %v, want %v", got, want)
+	}
+	if got, want := s.AvgRelativeUnseenError(cms2), 0.8; got != want {
+		t.Fatalf("AvgRelativeUnseenError(cms2) = %v, want nonnegative %v", got, want)
+	}
+}
+
+func TestRelativeUnseenErrorIsInvariantToDeltaScale(t *testing.T) {
+	newSketch := func() SelfMendingCountMinSketch {
+		s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, 2, testSeed, 31337, 2)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return s
+	}
+
+	base := newSketch()
+	scaled := newSketch()
+	defer base.FreeCountSketch()
+	defer scaled.FreeCountSketch()
+
+	a := findKeyWithSplit(base, cms1)
+	b := findKeyWithSplit(base, cms2)
+	for _, update := range []struct {
+		key   string
+		delta float64
+	}{{b, 8}, {a, 2}, {a, 3}, {b, 5}} {
+		base.SelfMendingCMProcessing(update.key, update.delta)
+		scaled.SelfMendingCMProcessing(update.key, 100*update.delta)
+	}
+
+	for i := 0; i < base.NumSubSketches(); i++ {
+		if got, want := scaled.AvgRelativeUnseenError(i), base.AvgRelativeUnseenError(i); math.Abs(got-want) > 1e-12 {
+			t.Fatalf("AvgRelativeUnseenError(%d) = %v after scaling, want %v", i, got, want)
+		}
+		if got, want := scaled.EWMARelativeUnseenError(i), base.EWMARelativeUnseenError(i); math.Abs(got-want) > 1e-12 {
+			t.Fatalf("EWMARelativeUnseenError(%d) = %v after scaling, want %v", i, got, want)
+		}
+	}
+}
+
 func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *testing.T) {
 	seeds := testSeed
 
@@ -362,6 +446,12 @@ func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *test
 		if clone.EWMAUnseenAvg[i] != original.EWMAUnseenAvg[i] {
 			t.Fatalf("clone EWMAUnseenAvg[%d] = %v, want %v", i, clone.EWMAUnseenAvg[i], original.EWMAUnseenAvg[i])
 		}
+		if clone.EWMARelativeUnseenAvg[i] != original.EWMARelativeUnseenAvg[i] {
+			t.Fatalf("clone EWMARelativeUnseenAvg[%d] = %v, want %v", i, clone.EWMARelativeUnseenAvg[i], original.EWMARelativeUnseenAvg[i])
+		}
+		if clone.ewmaRelativeUnseenZero[i] != original.ewmaRelativeUnseenZero[i] {
+			t.Fatalf("clone ewmaRelativeUnseenZero[%d] = %v, want %v", i, clone.ewmaRelativeUnseenZero[i], original.ewmaRelativeUnseenZero[i])
+		}
 	}
 
 	clone.cm[0].pages[0][0] += 100
@@ -382,5 +472,14 @@ func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *test
 	clone.EWMAUnseenAvg[0] += 100
 	if clone.EWMAUnseenAvg[0] == original.EWMAUnseenAvg[0] {
 		t.Fatalf("clone shares EWMAUnseenAvg storage with original")
+	}
+
+	clone.EWMARelativeUnseenAvg[0] += 100
+	if clone.EWMARelativeUnseenAvg[0] == original.EWMARelativeUnseenAvg[0] {
+		t.Fatalf("clone shares EWMARelativeUnseenAvg storage with original")
+	}
+	clone.ewmaRelativeUnseenZero[0] += 100
+	if clone.ewmaRelativeUnseenZero[0] == original.ewmaRelativeUnseenZero[0] {
+		t.Fatalf("clone shares ewmaRelativeUnseenZero storage with original")
 	}
 }

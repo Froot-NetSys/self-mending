@@ -1,0 +1,493 @@
+package self_mending
+
+import (
+	"errors"
+	"fmt"
+)
+
+// groupedSelfMendingCountMinSketch is the common engine for the paired,
+// cyclic-interleaved, and round-robin-interleaved public variants.
+type groupedSelfMendingCountMinSketch struct {
+	rows                int
+	columnsPerSubSketch int
+	numSubSketches      int
+	subSketchMask       uint64
+	subSketchPowerOfTwo bool
+	splitSeed           uint32
+	lanesPerGroup       int
+	probeMode           probeMode
+
+	groups []*interleavedCountMinSketch
+
+	unseenSum         []float64
+	unseenSamples     []uint64
+	ewmaUnseenAvg     []float64
+	insertedElements  []uint64
+	relativeUnseenSum []float64
+
+	totalInsertedElements uint64
+	totalEWMAUnseenAvg    float64
+}
+
+type probeMode uint8
+
+const (
+	probePairedPartner probeMode = iota
+	probeCyclicNext
+	probeRoundRobin
+)
+
+type groupedCMSConfig struct {
+	rows               int
+	totalColumns       int
+	numSubSketches     int
+	lanesPerGroup      int
+	probeMode          probeMode
+	seed               uint64
+	splitSeed          uint32
+	globalMinCMSColumn int
+}
+
+func newGroupedSelfMendingCountMinSketch(
+	config groupedCMSConfig,
+) (*groupedSelfMendingCountMinSketch, error) {
+	row := config.rows
+	col := config.totalColumns
+	numSubSketches := config.numSubSketches
+	lanesPerGroup := config.lanesPerGroup
+	selectedProbeMode := config.probeMode
+	seed := config.seed
+	splitSeed := config.splitSeed
+	globalMinCMSCol := config.globalMinCMSColumn
+	if row <= 0 || col <= 0 {
+		return nil, errors.New(
+			"grouped self-mending CMS: row and col must be positive",
+		)
+	}
+	if numSubSketches < 2 {
+		return nil, errors.New(
+			"grouped self-mending CMS: at least two sub-sketches are required",
+		)
+	}
+	if numSubSketches > CM_COL_NO {
+		return nil, errors.New(
+			"grouped self-mending CMS: too many sub-sketches",
+		)
+	}
+	if selectedProbeMode > probeRoundRobin {
+		return nil, errors.New(
+			"grouped self-mending CMS: invalid probe mode",
+		)
+	}
+	if selectedProbeMode == probePairedPartner && numSubSketches%2 != 0 {
+		return nil, errors.New(
+			"paired self-mending CMS: number of sub-sketches must be even",
+		)
+	}
+	if lanesPerGroup < 2 || numSubSketches%lanesPerGroup != 0 {
+		return nil, errors.New(
+			"grouped self-mending CMS: lanes per group must divide the number of sub-sketches",
+		)
+	}
+	if col%numSubSketches != 0 {
+		return nil, errors.New(
+			"grouped self-mending CMS: col must be divisible by the number of sub-sketches",
+		)
+	}
+	if globalMinCMSCol <= 0 {
+		return nil, errors.New(
+			"grouped self-mending CMS: globalMinCMSCol must be positive",
+		)
+	}
+	if globalMinCMSCol%numSubSketches != 0 {
+		return nil, errors.New(
+			"grouped self-mending CMS: globalMinCMSCol must be divisible by the number of sub-sketches",
+		)
+	}
+
+	subCol := col / numSubSketches
+	subGlobalMinCol := globalMinCMSCol / numSubSketches
+
+	numberOfGroups := numSubSketches / lanesPerGroup
+	groups := make([]*interleavedCountMinSketch, numberOfGroups)
+
+	for groupIndex := range groups {
+		group, err := newInterleavedCountMinSketch(
+			row,
+			subCol,
+			lanesPerGroup,
+			seed,
+			subGlobalMinCol,
+		)
+		if err != nil {
+			releaseInterleavedGroups(groups[:groupIndex])
+			return nil, fmt.Errorf(
+				"grouped self-mending CMS: create group %d: %w",
+				groupIndex,
+				err,
+			)
+		}
+
+		groups[groupIndex] = group
+	}
+
+	return &groupedSelfMendingCountMinSketch{
+		rows:                groups[0].rowCount(),
+		columnsPerSubSketch: groups[0].columnCount(),
+		numSubSketches:      numSubSketches,
+		subSketchMask:       uint64(numSubSketches - 1),
+		subSketchPowerOfTwo: numSubSketches&(numSubSketches-1) == 0,
+		splitSeed:           splitSeed,
+		lanesPerGroup:       lanesPerGroup,
+		probeMode:           selectedProbeMode,
+		groups:              groups,
+
+		unseenSum:         make([]float64, numSubSketches),
+		unseenSamples:     make([]uint64, numSubSketches),
+		ewmaUnseenAvg:     make([]float64, numSubSketches),
+		insertedElements:  make([]uint64, numSubSketches),
+		relativeUnseenSum: make([]float64, numSubSketches),
+	}, nil
+}
+
+func releaseInterleavedGroups(groups []*interleavedCountMinSketch) {
+	for _, group := range groups {
+		group.release()
+	}
+}
+
+func (s *groupedSelfMendingCountMinSketch) Row() int {
+	return s.rows
+}
+
+func (s *groupedSelfMendingCountMinSketch) SubSketchCol() int {
+	return s.columnsPerSubSketch
+}
+
+func (s *groupedSelfMendingCountMinSketch) NumSubSketches() int {
+	return s.numSubSketches
+}
+
+func (s *groupedSelfMendingCountMinSketch) validSketchIndex(
+	sketchIndex int,
+) bool {
+	return sketchIndex >= 0 && sketchIndex < s.numSubSketches
+}
+
+// splitFromHash uses the same split routing as the regular self-mending CMS.
+func (s *groupedSelfMendingCountMinSketch) splitFromHash(
+	hash uint64,
+) int {
+	mixed := (hash ^ (uint64(s.splitSeed) * goldenRatio64)) * splitMixMultiplier
+	routedHash := mixed >> 32
+	if s.subSketchPowerOfTwo {
+		return int(routedHash & s.subSketchMask)
+	}
+	return int(routedHash % uint64(s.numSubSketches))
+}
+
+func (s *groupedSelfMendingCountMinSketch) splitIndex(
+	key string,
+) int {
+	hash := s.groups[0].baseHash(key)
+	return s.splitFromHash(hash)
+}
+
+type subSketchLocation struct {
+	sketchIndex int
+	groupIndex  int
+	lane        int
+	group       *interleavedCountMinSketch
+}
+
+func (s *groupedSelfMendingCountMinSketch) locateSketch(
+	sketchIndex int,
+) subSketchLocation {
+	groupIndex := sketchIndex / s.lanesPerGroup
+	return subSketchLocation{
+		sketchIndex: sketchIndex,
+		groupIndex:  groupIndex,
+		lane:        sketchIndex % s.lanesPerGroup,
+		group:       s.groups[groupIndex],
+	}
+}
+
+func (s *groupedSelfMendingCountMinSketch) locateHash(
+	hash uint64,
+) subSketchLocation {
+	return s.locateSketch(s.splitFromHash(hash))
+}
+
+func (s *groupedSelfMendingCountMinSketch) probeIndex(
+	sketchIndex int,
+) int {
+	switch s.probeMode {
+	case probePairedPartner:
+		return sketchIndex ^ 1
+	case probeCyclicNext:
+		return (sketchIndex + 1) % s.numSubSketches
+	case probeRoundRobin:
+		// This is evaluated before insertedElements[sketchIndex] is
+		// incremented. The first insertion therefore probes the immediate
+		// cyclic neighbor, then later insertions visit every other sketch.
+		probeOffset := 1 + int(
+			s.insertedElements[sketchIndex]%
+				uint64(s.numSubSketches-1),
+		)
+		return (sketchIndex + probeOffset) %
+			s.numSubSketches
+	default:
+		panic("grouped self-mending CMS: invalid probe mode")
+	}
+}
+
+// SelfMendingCMProcessing inserts delta into the selected sub-sketch and probes
+// the neighbor selected by this instance's explicit pairwise or cyclic mode.
+//
+// The key is hashed once, and interleaved source/probe lanes normally require
+// one page-table lookup per row.
+func (s *groupedSelfMendingCountMinSketch) SelfMendingCMProcessing(
+	key string,
+	delta float64,
+) {
+	hash := s.groups[0].baseHash(key)
+	update := s.locateHash(hash)
+	probe := s.locateSketch(s.probeIndex(update.sketchIndex))
+
+	var unseenError float64
+	if update.groupIndex == probe.groupIndex {
+		unseenError = update.group.updateAndEstimateFromHash(
+			hash,
+			update.lane,
+			probe.lane,
+			delta,
+		)
+	} else {
+		// This is available for future grouped cyclic layouts. The current
+		// constructors use either two-lane pairwise groups or one full cyclic
+		// group, so their update and probe always share a group.
+		var positionBuffer [CM_ROW_NO]int
+		positions := positionBuffer[:s.rows]
+		update.group.positionFromBase(hash, positions)
+		update.group.cmProcessingAtPositions(positions, update.lane, delta)
+		unseenError = probe.group.estimateAtPositions(
+			positions, probe.lane,
+		)
+	}
+
+	s.insertedElements[update.sketchIndex]++
+	s.totalInsertedElements++
+
+	s.recordUnseenError(probe.sketchIndex, unseenError)
+}
+
+func (s *groupedSelfMendingCountMinSketch) recordUnseenError(
+	probeIndex int,
+	unseenError float64,
+) {
+	s.unseenSum[probeIndex] += unseenError
+	s.unseenSamples[probeIndex]++
+
+	s.ewmaUnseenAvg[probeIndex] = updateEWMA(
+		s.ewmaUnseenAvg[probeIndex],
+		unseenError,
+		s.unseenSamples[probeIndex],
+	)
+
+	s.totalEWMAUnseenAvg = updateEWMA(
+		s.totalEWMAUnseenAvg,
+		unseenError,
+		s.totalInsertedElements,
+	)
+
+	relativeUnseenError := 0.0
+	if s.totalInsertedElements > 0 {
+		relativeUnseenError =
+			unseenError /
+				float64(s.totalInsertedElements)
+	}
+
+	s.relativeUnseenSum[probeIndex] +=
+		relativeUnseenError
+}
+
+// EstimateString estimates the key in the sub-sketch to which it routes.
+func (s *groupedSelfMendingCountMinSketch) EstimateString(
+	key string,
+) float64 {
+	hash := s.groups[0].baseHash(key)
+	location := s.locateHash(hash)
+	return location.group.estimateFromHash(hash, location.lane)
+}
+
+func (s *groupedSelfMendingCountMinSketch) EstimateStringWithUnseenError(
+	key string,
+) (
+	estimate float64,
+	averageUnseenError float64,
+) {
+	hash := s.groups[0].baseHash(key)
+	location := s.locateHash(hash)
+	return location.group.estimateFromHash(hash, location.lane),
+		s.AvgUnseenError(location.sketchIndex)
+}
+
+func (s *groupedSelfMendingCountMinSketch) AvgUnseenError(
+	sketchIndex int,
+) float64 {
+	if !s.validSketchIndex(sketchIndex) ||
+		s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+
+	return s.unseenSum[sketchIndex] /
+		float64(s.unseenSamples[sketchIndex])
+}
+
+func (s *groupedSelfMendingCountMinSketch) EWMAUnseenError(
+	sketchIndex int,
+) float64 {
+	if !s.validSketchIndex(sketchIndex) ||
+		s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+
+	return s.ewmaUnseenAvg[sketchIndex]
+}
+
+func (s *groupedSelfMendingCountMinSketch) AvgRelativeUnseenError(
+	sketchIndex int,
+) float64 {
+	if !s.validSketchIndex(sketchIndex) ||
+		s.unseenSamples[sketchIndex] == 0 {
+		return 0
+	}
+
+	return s.relativeUnseenSum[sketchIndex] /
+		float64(s.unseenSamples[sketchIndex])
+}
+
+func (s *groupedSelfMendingCountMinSketch) UnseenSamples(
+	sketchIndex int,
+) uint64 {
+	if !s.validSketchIndex(sketchIndex) {
+		return 0
+	}
+
+	return s.unseenSamples[sketchIndex]
+}
+
+func (s *groupedSelfMendingCountMinSketch) InsertedElements(
+	sketchIndex int,
+) uint64 {
+	if !s.validSketchIndex(sketchIndex) {
+		return 0
+	}
+
+	return s.insertedElements[sketchIndex]
+}
+
+func (s *groupedSelfMendingCountMinSketch) TotalInsertedElements() uint64 {
+	return s.totalInsertedElements
+}
+
+func (s *groupedSelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
+	var totalSum float64
+	var totalSamples uint64
+
+	for sketchIndex := 0; sketchIndex < s.numSubSketches; sketchIndex++ {
+		totalSum += s.unseenSum[sketchIndex]
+		totalSamples +=
+			s.unseenSamples[sketchIndex]
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+
+	return totalSum / float64(totalSamples)
+}
+
+func (s *groupedSelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
+	var weightedSum float64
+	var totalSamples uint64
+
+	for sketchIndex := 0; sketchIndex < s.numSubSketches; sketchIndex++ {
+		samples :=
+			s.unseenSamples[sketchIndex]
+		if samples == 0 {
+			continue
+		}
+
+		weightedSum +=
+			s.ewmaUnseenAvg[sketchIndex] *
+				float64(samples)
+		totalSamples += samples
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+
+	return weightedSum / float64(totalSamples)
+}
+
+func (s *groupedSelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() float64 {
+	var totalSum float64
+	var totalSamples uint64
+
+	for sketchIndex := 0; sketchIndex < s.numSubSketches; sketchIndex++ {
+		totalSum +=
+			s.relativeUnseenSum[sketchIndex]
+		totalSamples +=
+			s.unseenSamples[sketchIndex]
+	}
+
+	if totalSamples == 0 {
+		return 0
+	}
+
+	return totalSum / float64(totalSamples)
+}
+
+func (s *groupedSelfMendingCountMinSketch) TotalEWMAUnseenError() float64 {
+	if s.totalInsertedElements == 0 {
+		return 0
+	}
+
+	return s.totalEWMAUnseenAvg
+}
+
+func (s *groupedSelfMendingCountMinSketch) FreeCountSketch() error {
+	if s == nil {
+		return nil
+	}
+
+	for groupIndex := range s.groups {
+		if s.groups[groupIndex] == nil {
+			continue
+		}
+
+		s.groups[groupIndex].release()
+		s.groups[groupIndex] = nil
+	}
+
+	s.groups = nil
+	return nil
+}
+
+// Update is an idiomatic alias for SelfMendingCMProcessing.
+func (s *groupedSelfMendingCountMinSketch) Update(key string, delta float64) {
+	s.SelfMendingCMProcessing(key, delta)
+}
+
+// Estimate is an idiomatic alias for EstimateString.
+func (s *groupedSelfMendingCountMinSketch) Estimate(key string) float64 {
+	return s.EstimateString(key)
+}
+
+// Close releases all pooled storage. It is an idiomatic alias for
+// FreeCountSketch and is safe to call more than once.
+func (s *groupedSelfMendingCountMinSketch) Close() error {
+	return s.FreeCountSketch()
+}

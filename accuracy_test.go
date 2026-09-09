@@ -371,7 +371,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		roundRobinInterleavedSamples += roundRobinInterleaved.UnseenSamples(j)
 	}
 	expectedSamples := uint64(workload.n)
-	if regularSamples == 0 || regularSamples > expectedSamples ||
+	if regularSamples != expectedSamples ||
 		pairedSamples != expectedSamples ||
 		cyclicInterleavedSamples != expectedSamples ||
 		roundRobinInterleavedSamples != expectedSamples ||
@@ -671,7 +671,8 @@ type actualErrorAccumulator struct {
 // actualErrorMeasurement aggregates the real collision overcount of one sketch
 // over the same insertion sequence that produces its unseen-error samples.
 // Per-sub-sketch accumulators let the ground truth reproduce the sketch's
-// sample-weighted per-sub-sketch EWMA as well as its chronological global EWMA.
+// first-sample-initialized, sample-weighted EWMA as well as its chronological
+// global EWMA using the same definition as the sketch implementations.
 type actualErrorMeasurement struct {
 	total       actualErrorAccumulator
 	bySubSketch []actualErrorAccumulator
@@ -726,8 +727,8 @@ func (a *actualErrorAccumulator) add(
 	if normalizationCount > 0 {
 		a.relativeSum += value / float64(normalizationCount)
 	}
-	a.ewma = EWMAUnseenAlpha*value + (1-EWMAUnseenAlpha)*a.ewma
 	a.samples++
+	a.ewma = updateEWMA(a.ewma, value, a.samples)
 }
 
 func (m actualErrorMeasurement) weightedEWMA() float64 {
@@ -764,27 +765,24 @@ func TestActualErrorMeasurementAggregation(t *testing.T) {
 	assertClose("regular average", regular.total.average(), 20)
 	assertClose("regular relative average", regular.total.relativeAverage(), 10)
 
-	zeroInitializedEWMA := 0.0
-	for _, value := range values {
-		zeroInitializedEWMA =
+	firstSampleInitializedEWMA := values[0]
+	for _, value := range values[1:] {
+		firstSampleInitializedEWMA =
 			EWMAUnseenAlpha*value +
-				(1-EWMAUnseenAlpha)*zeroInitializedEWMA
+				(1-EWMAUnseenAlpha)*firstSampleInitializedEWMA
 	}
-	assertClose("regular chronological EWMA", regular.total.ewma, zeroInitializedEWMA)
+	assertClose("regular chronological EWMA", regular.total.ewma, firstSampleInitializedEWMA)
 
-	routeZeroEWMA := 0.0
-	for _, value := range []float64{values[0], values[2]} {
-		routeZeroEWMA =
-			EWMAUnseenAlpha*value +
-				(1-EWMAUnseenAlpha)*routeZeroEWMA
-	}
-	routeOneEWMA := EWMAUnseenAlpha * values[1]
+	routeZeroEWMA :=
+		EWMAUnseenAlpha*values[2] +
+			(1-EWMAUnseenAlpha)*values[0]
+	routeOneEWMA := values[1]
 	wantWeightedEWMA :=
 		(routeZeroEWMA*2 + routeOneEWMA) / 3
 	assertClose("regular weighted EWMA", regular.weightedEWMA(), wantWeightedEWMA)
 
-	assertClose("random-probe chronological EWMA", randomProbe.total.ewma, zeroInitializedEWMA)
-	assertClose("random-probe weighted EWMA", randomProbe.weightedEWMA(), zeroInitializedEWMA)
+	assertClose("random-probe chronological EWMA", randomProbe.total.ewma, firstSampleInitializedEWMA)
+	assertClose("random-probe weighted EWMA", randomProbe.weightedEWMA(), firstSampleInitializedEWMA)
 	assertClose(
 		"random-probe relative average",
 		randomProbe.total.relativeAverage(),

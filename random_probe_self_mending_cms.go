@@ -111,13 +111,8 @@ func (s *RandomProbeSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	s.relativeUnseenSum += relativeUnseenError
 	s.unseenSamples++
 
-	if s.unseenSamples == 1 {
-		s.ewmaUnseenAvg = unseenError
-	} else {
-		s.ewmaUnseenAvg =
-			EWMAUnseenAlpha*unseenError +
-				(1-EWMAUnseenAlpha)*s.ewmaUnseenAvg
-	}
+	s.ewmaUnseenAvg =
+		updateEWMA(s.ewmaUnseenAvg, unseenError, s.unseenSamples)
 }
 
 func (s *RandomProbeSelfMendingCountMinSketch) EstimateString(

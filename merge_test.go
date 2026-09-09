@@ -345,47 +345,6 @@ func TestMergeValidation(t *testing.T) {
 		t.Fatalf("Merge with malformed unseen state error = nil, want error")
 	}
 }
-
-func TestMergePreservesInsertedMass(t *testing.T) {
-	mergers := []struct {
-		name string
-		fn   func([]SelfMendingCountMinSketch) (SelfMendingCountMinSketch, error)
-	}{
-		{"physical", Merge},
-		{"efficient", EfficientMerge},
-	}
-
-	for _, tc := range mergers {
-		t.Run(tc.name, func(t *testing.T) {
-			a := testNewSelfMendingCMS(t, 2, 8, 2, testSeed, 12345, 4)
-			b := testNewSelfMendingCMS(t, 2, 8, 2, testSeed, 12345, 4)
-			defer a.FreeCountSketch()
-			defer b.FreeCountSketch()
-
-			a.SelfMendingCMProcessing("apple", 3)
-			b.SelfMendingCMProcessing("banana", 5)
-			wantMass := []float64{
-				a.insertedMass[0] + b.insertedMass[0],
-				a.insertedMass[1] + b.insertedMass[1],
-			}
-
-			merged, err := tc.fn([]SelfMendingCountMinSketch{a, b})
-			if err != nil {
-				t.Fatalf("merge: %v", err)
-			}
-			defer merged.FreeCountSketch()
-
-			for i, want := range wantMass {
-				if got := merged.insertedMass[i]; got != want {
-					t.Fatalf("insertedMass[%d] = %v, want %v", i, got, want)
-				}
-			}
-			if got, want := merged.totalInsertedMass, 8.0; got != want {
-				t.Fatalf("totalInsertedMass = %v, want %v", got, want)
-			}
-		})
-	}
-}
 func TestMergeExpandsAndCombinesSelfMendingSketches(t *testing.T) {
 	seeds := testSeed
 

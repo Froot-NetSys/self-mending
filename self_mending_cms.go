@@ -12,6 +12,16 @@ const (
 	EWMAUnseenAlpha = 0.01
 )
 
+// updateEWMA applies the EWMA definition shared by all self-mending sketches.
+// observationCount includes observation; the first observation initializes the
+// average instead of being blended with an artificial zero history.
+func updateEWMA(previous, observation float64, observationCount uint64) float64 {
+	if observationCount <= 1 {
+		return observation
+	}
+	return EWMAUnseenAlpha*observation + (1-EWMAUnseenAlpha)*previous
+}
+
 type SelfMendingCountMinSketch struct {
 	row       int
 	subCol    int
@@ -25,7 +35,6 @@ type SelfMendingCountMinSketch struct {
 	EWMARelativeUnseenAvg  []float64
 	ewmaRelativeUnseenZero []float64
 	insertedElements       []uint64
-	insertedMass           []float64
 	relativeUnseenSum      []float64
 	totalInsertedElements  uint64
 	totalInsertedMass      float64
@@ -96,7 +105,6 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 		EWMARelativeUnseenAvg:  make([]float64, numSubSketches),
 		ewmaRelativeUnseenZero: make([]float64, numSubSketches),
 		insertedElements:       make([]uint64, numSubSketches),
-		insertedMass:           make([]float64, numSubSketches),
 		relativeUnseenSum:      make([]float64, numSubSketches),
 		totalInsertedElements:  0,
 		totalInsertedMass:      0,
@@ -154,16 +162,6 @@ func (s SelfMendingCountMinSketch) nextSketchIndex(idx int) int {
 	return (idx + 1) % len(s.cm)
 }
 
-func scaleUnseenError(probeError, sourceMass, probeMass float64) (float64, bool) {
-	if sourceMass == 0 {
-		return 0, true
-	}
-	if probeMass <= 0 {
-		return 0, false
-	}
-	return probeError * sourceMass / probeMass, true
-}
-
 func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta float64) {
 	// Hash the key exactly once; derive the split and every row column from it.
 	h := s.cm[0].baseHash(key)
@@ -176,26 +174,6 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// both cm[idx] (where we insert) and cm[next] (which we probe for the unseen
 	// error) without rehashing.
 	s.cm[idx].positionFromBase(h, pos)
-
-	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
-	// mass at these positions: the self-measured unseen error. It is expressed in
-	// whatever unit this sketch accumulates, which is exactly the unit of the
-	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
-	// mass for a sum sketch.
-	probeUnseenError := s.cm[next].estimate(pos)
-
-	// Translate the probe to the source's load before applying the arriving
-	// update: that update contributes to the key's truth, not its collision
-	// error. The estimate assumes collision error is linear in inserted mass and
-	// both sub-sketches have the same width and similar key-frequency shapes.
-	// A non-empty source paired with an empty sibling has no usable estimate, so
-	// skip that observation instead of treating missing information as zero.
-	unseenError, hasUnseenError := scaleUnseenError(
-		probeUnseenError,
-		s.insertedMass[idx],
-		s.insertedMass[next],
-	)
-
 	s.cm[idx].cmProcessingAtPositions(pos, delta)
 	s.insertedElements[idx]++
 	s.totalInsertedElements++
@@ -203,32 +181,26 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	// non-negative stream this is simply sum(delta); using the magnitude keeps
 	// the normalization meaningful for callers that nevertheless pass signed
 	// updates (although the classic one-sided CMS guarantee no longer applies).
-	deltaMass := AbsFloat64(delta)
-	s.insertedMass[idx] += deltaMass
-	s.totalInsertedMass += deltaMass
+	s.totalInsertedMass += AbsFloat64(delta)
 
-	if !hasUnseenError {
-		return
-	}
+	// Probe the sibling sub-sketch (which has not seen this key) for the phantom
+	// mass at these positions: the self-measured unseen error. It is expressed in
+	// whatever unit this sketch accumulates, which is exactly the unit of the
+	// eps*||a||_1 error envelope -- insertion counts for a frequency sketch, value
+	// mass for a sum sketch.
+	unseenError := s.cm[next].estimate(pos)
 
-	// The scaled value estimates the source sketch's error, so attribute the
-	// sample to idx rather than to the sibling that supplied the raw probe.
-	s.unseenSum[idx] += unseenError
-	s.unseenSamples[idx]++
+	// General unseen error.
+	s.unseenSum[next] += unseenError
+	s.unseenSamples[next]++
 
-	// Initialize from the first observation so a short, high-error window does
-	// not dilute its controller signal against an artificial zero history.
-	if s.unseenSamples[idx] == 1 {
-		s.EWMAUnseenAvg[idx] = unseenError
-	} else {
-		s.EWMAUnseenAvg[idx] =
-			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[idx]
-	}
+	s.EWMAUnseenAvg[next] =
+		updateEWMA(s.EWMAUnseenAvg[next], unseenError, s.unseenSamples[next])
 
-	// Global chronological EWMA. Unlike the per-sub-sketch EWMA, this uses
-	// a zero-initialized recurrence so ordered sketches can be merged exactly.
+	// Keep the chronological EWMA on the same first-sample-initialized
+	// definition as every per-sketch EWMA.
 	s.totalEWMAUnseenAvg =
-		EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.totalEWMAUnseenAvg
+		updateEWMA(s.totalEWMAUnseenAvg, unseenError, s.totalInsertedElements)
 
 	// Relative unseen error, normalized by the L1 mass inserted into the entire
 	// self-mending structure so far. For a frequency sketch delta=1, so this is
@@ -239,15 +211,15 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 		relativeUnseenError = AbsFloat64(unseenError) / s.totalInsertedMass
 	}
 
-	s.relativeUnseenSum[idx] += relativeUnseenError
-	if s.unseenSamples[idx] == 1 {
-		s.EWMARelativeUnseenAvg[idx] = relativeUnseenError
+	s.relativeUnseenSum[next] += relativeUnseenError
+	if s.unseenSamples[next] == 1 {
+		s.EWMARelativeUnseenAvg[next] = relativeUnseenError
 	} else {
-		s.EWMARelativeUnseenAvg[idx] =
+		s.EWMARelativeUnseenAvg[next] =
 			EWMAUnseenAlpha*relativeUnseenError +
-				(1-EWMAUnseenAlpha)*s.EWMARelativeUnseenAvg[idx]
+				(1-EWMAUnseenAlpha)*s.EWMARelativeUnseenAvg[next]
 	}
-	s.ewmaRelativeUnseenZero[idx] =
+	s.ewmaRelativeUnseenZero[next] =
 		EWMAUnseenAlpha*relativeUnseenError +
 			(1-EWMAUnseenAlpha)*s.ewmaRelativeUnseenZero[next]
 }
@@ -390,7 +362,7 @@ func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
 }
 
 func (s SelfMendingCountMinSketch) TotalEWMAUnseenError() float64 {
-	if s.TotalUnseenSamples() == 0 {
+	if s.totalInsertedElements == 0 {
 		return 0
 	}
 	return s.totalEWMAUnseenAvg
@@ -453,16 +425,6 @@ func (s SelfMendingCountMinSketch) UnseenSamples(sketchIndex int) uint64 {
 	return s.unseenSamples[sketchIndex]
 }
 
-// TotalUnseenSamples returns the number of usable cross-probe observations.
-// It can be smaller than the insertion count while a probe sub-sketch is empty.
-func (s SelfMendingCountMinSketch) TotalUnseenSamples() uint64 {
-	var total uint64
-	for _, samples := range s.unseenSamples {
-		total += samples
-	}
-	return total
-}
-
 func (s SelfMendingCountMinSketch) FreeCountSketch() error {
 	var firstErr error
 	for i := range s.cm {
@@ -484,7 +446,6 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		len(s.EWMARelativeUnseenAvg) != len(s.cm) ||
 		len(s.ewmaRelativeUnseenZero) != len(s.cm) ||
 		len(s.insertedElements) != len(s.cm) ||
-		len(s.insertedMass) != len(s.cm) ||
 		len(s.relativeUnseenSum) != len(s.cm) {
 		return SelfMendingCountMinSketch{},
 			errors.New("self_mending: cannot clone malformed SelfMendingCountMinSketch")
@@ -522,7 +483,6 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 		clone.EWMARelativeUnseenAvg[i] = s.EWMARelativeUnseenAvg[i]
 		clone.ewmaRelativeUnseenZero[i] = s.ewmaRelativeUnseenZero[i]
 		clone.insertedElements[i] = s.insertedElements[i]
-		clone.insertedMass[i] = s.insertedMass[i]
 		clone.relativeUnseenSum[i] = s.relativeUnseenSum[i]
 	}
 	clone.totalInsertedElements = s.totalInsertedElements

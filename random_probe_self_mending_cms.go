@@ -19,7 +19,8 @@ type RandomProbeSelfMendingCountMinSketch struct {
 	ewmaUnseenAvg     float64
 	relativeUnseenSum float64
 
-	insertedElements uint64
+	insertedElements  uint64
+	totalInsertedMass float64
 }
 
 func NewRandomProbeSelfMendingCountMinSketch(
@@ -93,6 +94,7 @@ func (s *RandomProbeSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	// so this insertion cannot change the sampled counters.
 	s.cm.cmProcessingAtPositions(actualPositions, delta)
 	s.insertedElements++
+	s.totalInsertedMass += AbsFloat64(delta)
 
 	// For nonnegative CMS counters, estimate() returns the minimum counter
 	// among the supplied row positions.
@@ -101,9 +103,8 @@ func (s *RandomProbeSelfMendingCountMinSketch) SelfMendingCMProcessing(
 	// Normalize against the total after including the arriving element, matching
 	// the regular self-mending implementation.
 	relativeUnseenError := 0.0
-	if s.insertedElements > 0 {
-		relativeUnseenError =
-			unseenError / float64(s.insertedElements)
+	if s.totalInsertedMass > 0 {
+		relativeUnseenError = AbsFloat64(unseenError) / s.totalInsertedMass
 	}
 
 	s.unseenSum += unseenError

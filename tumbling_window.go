@@ -55,15 +55,39 @@ type WeightFunc func(seriesID string, t int64, val float64) float64
 func defaultWeightFunc(_ string, _ int64, _ float64) float64 { return 1 }
 
 // WindowStats is the snapshot handed to an AdaptPolicy when a window closes.
-// WeightedAvgUnseenError / WeightedAvgEWMAUnseenError are the sample-count-weighted blend of
-// the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
+// The unseen-error fields are the sample-count-weighted blend of the two
+// sub-sketches' estimates (see TumblingWindow.stats). The relative variants
+// normalize every observation by the total L1 mass inserted so far.
 type WindowStats struct {
-	Index                      int64
-	Col                        int
-	Row                        int
-	Samples                    uint64
-	WeightedAvgUnseenError     float64
-	WeightedAvgEWMAUnseenError float64
+	Index                              int64
+	Col                                int
+	Row                                int
+	Samples                            uint64
+	WeightedAvgUnseenError             float64
+	WeightedAvgEWMAUnseenError         float64
+	WeightedAvgRelativeUnseenError     float64
+	WeightedAvgEWMARelativeUnseenError float64
+}
+
+// relativeTargetErrController is the relative-error counterpart of
+// targetErrController. Its target is dimensionless and therefore comparable
+// across windows whose sample counts or delta scales differ.
+type relativeTargetErrController struct {
+	target     float64
+	growFactor float64
+	shrinkBand float64
+}
+
+func (c relativeTargetErrController) NextCol(prev WindowStats) int {
+	col := prev.Col
+	switch {
+	case prev.Samples == 0:
+	case prev.WeightedAvgEWMARelativeUnseenError > c.target:
+		col = int(float64(col) * c.growFactor)
+	case prev.WeightedAvgEWMARelativeUnseenError < c.target*c.shrinkBand:
+		col = col / 2
+	}
+	return col
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
@@ -145,6 +169,41 @@ func NewProportionalErrController(target, minFactor, maxFactor float64) AdaptPol
 	return proportionalErrController{target: target, minFactor: minFactor, maxFactor: maxFactor}
 }
 
+// NewProportionalRelativeErrController returns a proportional controller that
+// uses the dimensionless EWMA relative unseen error instead of the raw unseen
+// error. target is therefore comparable across sample counts and delta scales.
+func NewProportionalRelativeErrController(target, minFactor, maxFactor float64) AdaptPolicy {
+	if minFactor <= 0 {
+		minFactor = 0.25
+	}
+	if maxFactor <= 0 {
+		maxFactor = 4
+	}
+	return proportionalRelativeErrController{
+		target: target, minFactor: minFactor, maxFactor: maxFactor,
+	}
+}
+
+type proportionalRelativeErrController struct {
+	target    float64
+	minFactor float64
+	maxFactor float64
+}
+
+func (c proportionalRelativeErrController) NextCol(prev WindowStats) int {
+	if prev.Samples == 0 || c.target <= 0 {
+		return prev.Col
+	}
+	factor := prev.WeightedAvgEWMARelativeUnseenError / c.target
+	if factor < c.minFactor {
+		factor = c.minFactor
+	}
+	if factor > c.maxFactor {
+		factor = c.maxFactor
+	}
+	return int(float64(prev.Col) * factor)
+}
+
 // TumblingConfig configures a TumblingWindowManager. WindowSize and the
 // timestamps share the same unit (Prometheus uses milliseconds).
 type TumblingConfig struct {
@@ -158,7 +217,13 @@ type TumblingConfig struct {
 	InitCol int // even width of the first window (per series); must be > 0
 	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
 
-	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
+	TargetError float64 // target absolute unseen error for the default policy (default 1.0)
+
+	// TargetRelativeError selects relative-error adaptation when it is > 0 and
+	// Adapt is nil. It targets unseen error divided by the total L1 mass inserted
+	// so far, making the threshold dimensionless. TargetError remains the
+	// backwards-compatible default when this field is zero.
+	TargetRelativeError float64
 
 	Retain int // number of closed windows kept queryable per series (>= 0)
 
@@ -243,12 +308,14 @@ func (w *TumblingWindow) Estimate(key string) float64 {
 // the number of unseen-error samples it accumulated.
 func (w *TumblingWindow) stats() WindowStats {
 	return WindowStats{
-		Index:                      w.index,
-		Col:                        w.cms.SubSketchCol() * w.cms.NumSubSketches(),
-		Row:                        w.cms.Row(),
-		Samples:                    w.samples,
-		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
-		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
+		Index:                              w.index,
+		Col:                                w.cms.SubSketchCol() * w.cms.NumSubSketches(),
+		Row:                                w.cms.Row(),
+		Samples:                            w.samples,
+		WeightedAvgUnseenError:             w.cms.WeightedAvgUnseenError(),
+		WeightedAvgEWMAUnseenError:         w.cms.WeightedAvgEWMAUnseenError(),
+		WeightedAvgRelativeUnseenError:     w.cms.WeightedAvgRelativeUnseenError(),
+		WeightedAvgEWMARelativeUnseenError: w.cms.WeightedAvgEWMARelativeUnseenError(),
 	}
 }
 
@@ -424,14 +491,21 @@ func (s *WindowedSeries) windowAt(t int64) *TumblingWindow {
 // ewma selects the EWMA variant; otherwise the running average. It returns the
 // weighted sum and the total weight (so callers can combine series without
 // re-walking the windows); divide one by the other for the mean.
-func (s *WindowedSeries) unseenError(ewma bool) (weighted float64, total uint64) {
+func (s *WindowedSeries) unseenError(ewma, relative bool) (weighted float64, total uint64) {
 	acc := func(w *TumblingWindow) {
 		if w == nil || w.samples == 0 {
 			return
 		}
-		e := w.cms.WeightedAvgUnseenError()
-		if ewma {
+		var e float64
+		switch {
+		case relative && ewma:
+			e = w.cms.WeightedAvgEWMARelativeUnseenError()
+		case relative:
+			e = w.cms.WeightedAvgRelativeUnseenError()
+		case ewma:
 			e = w.cms.WeightedAvgEWMAUnseenError()
+		default:
+			e = w.cms.WeightedAvgUnseenError()
 		}
 		weighted += e * float64(w.samples)
 		total += w.samples
@@ -507,10 +581,14 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		cfg.Key = defaultKeyFunc
 	}
 	if cfg.Adapt == nil {
-		cfg.Adapt = targetErrController{
-			target:     cfg.TargetError,
-			growFactor: 2,
-			shrinkBand: 0.25,
+		if cfg.TargetRelativeError > 0 {
+			cfg.Adapt = relativeTargetErrController{
+				target: cfg.TargetRelativeError, growFactor: 2, shrinkBand: 0.25,
+			}
+		} else {
+			cfg.Adapt = targetErrController{
+				target: cfg.TargetError, growFactor: 2, shrinkBand: 0.25,
+			}
 		}
 	}
 
@@ -606,22 +684,34 @@ func (m *TumblingWindowManager) WindowStatsAt(seriesID string, t int64) (WindowS
 // — the value is accumulated on every insertion. The bool is false if the series
 // is unknown or has received no samples.
 func (m *TumblingWindowManager) WeightedAvgEWMAUnseenError(seriesID string) (float64, bool) {
-	return seriesUnseenError(m.series[seriesID], true)
+	return seriesUnseenError(m.series[seriesID], true, false)
 }
 
 // WeightedAvgUnseenError is WeightedAvgEWMAUnseenError using the running-average
 // unseen error instead of the EWMA.
 func (m *TumblingWindowManager) WeightedAvgUnseenError(seriesID string) (float64, bool) {
-	return seriesUnseenError(m.series[seriesID], false)
+	return seriesUnseenError(m.series[seriesID], false, false)
+}
+
+// WeightedAvgEWMARelativeUnseenError is the dimensionless counterpart of
+// WeightedAvgEWMAUnseenError, normalized by each window's running inserted L1
+// mass before the EWMA is updated.
+func (m *TumblingWindowManager) WeightedAvgEWMARelativeUnseenError(seriesID string) (float64, bool) {
+	return seriesUnseenError(m.series[seriesID], true, true)
+}
+
+// WeightedAvgRelativeUnseenError is the running-average relative unseen error.
+func (m *TumblingWindowManager) WeightedAvgRelativeUnseenError(seriesID string) (float64, bool) {
+	return seriesUnseenError(m.series[seriesID], false, true)
 }
 
 // seriesUnseenError returns the sample-weighted mean unseen error for s, or
 // (0, false) when s is nil or has no samples.
-func seriesUnseenError(s *WindowedSeries, ewma bool) (float64, bool) {
+func seriesUnseenError(s *WindowedSeries, ewma, relative bool) (float64, bool) {
 	if s == nil {
 		return 0, false
 	}
-	weighted, total := s.unseenError(ewma)
+	weighted, total := s.unseenError(ewma, relative)
 	if total == 0 {
 		return 0, false
 	}

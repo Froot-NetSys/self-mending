@@ -3,7 +3,6 @@ package self_mending
 import (
 	"errors"
 	"math"
-	"sort"
 	"time"
 )
 
@@ -70,6 +69,14 @@ func mergeSelfMendingCountMinSketchesSameSize(
 			b.EWMAUnseenAvg[i],
 			b.unseenSamples[i],
 		)
+		a.EWMARelativeUnseenAvg[i], a.ewmaRelativeUnseenZero[i] = mergeFirstInitializedEWMA(
+			a.EWMARelativeUnseenAvg[i],
+			a.ewmaRelativeUnseenZero[i],
+			a.unseenSamples[i],
+			b.EWMARelativeUnseenAvg[i],
+			b.ewmaRelativeUnseenZero[i],
+			b.unseenSamples[i],
+		)
 		a.unseenSamples[i] += b.unseenSamples[i]
 	}
 	a.totalEWMAUnseenAvg = mergeEWMAUnseenAvg(
@@ -79,6 +86,7 @@ func mergeSelfMendingCountMinSketchesSameSize(
 		b.totalInsertedElements,
 	)
 	a.totalInsertedElements += b.totalInsertedElements
+	a.totalInsertedMass += b.totalInsertedMass
 
 	return nil
 }
@@ -118,11 +126,14 @@ func mergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatency
 		clones[i] = clone
 	}
 
-	sort.Slice(clones, func(i, j int) bool {
-		return clones[i].SubSketchCol() > clones[j].SubSketchCol()
-	})
-
 	targetSubCol := clones[0].SubSketchCol()
+	widestIndex := 0
+	for i := 1; i < len(clones); i++ {
+		if clones[i].SubSketchCol() > targetSubCol {
+			targetSubCol = clones[i].SubSketchCol()
+			widestIndex = i
+		}
+	}
 	for i := range clones {
 		curSubCol := clones[i].SubSketchCol()
 		if curSubCol < targetSubCol {
@@ -138,7 +149,7 @@ func mergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatency
 	var merged SelfMendingCountMinSketch
 	err := measurePhase(timing, phaseAccumulator, func() error {
 		var err error
-		merged, err = newEmptySelfMendingCountMinSketchLike(clones[0])
+		merged, err = newEmptySelfMendingCountMinSketchLike(clones[widestIndex])
 		return err
 	})
 	if err != nil {
@@ -226,11 +237,15 @@ func validateMergeableSelfMendingSketches(a, b SelfMendingCountMinSketch) error 
 	if len(a.unseenSum) != len(a.cm) ||
 		len(a.unseenSamples) != len(a.cm) ||
 		len(a.EWMAUnseenAvg) != len(a.cm) ||
+		len(a.EWMARelativeUnseenAvg) != len(a.cm) ||
+		len(a.ewmaRelativeUnseenZero) != len(a.cm) ||
 		len(a.insertedElements) != len(a.cm) ||
 		len(a.relativeUnseenSum) != len(a.cm) ||
 		len(b.unseenSum) != len(b.cm) ||
 		len(b.unseenSamples) != len(b.cm) ||
 		len(b.EWMAUnseenAvg) != len(b.cm) ||
+		len(b.EWMARelativeUnseenAvg) != len(b.cm) ||
+		len(b.ewmaRelativeUnseenZero) != len(b.cm) ||
 		len(b.insertedElements) != len(b.cm) ||
 		len(b.relativeUnseenSum) != len(b.cm) {
 		return errors.New(
@@ -253,4 +268,25 @@ func mergeEWMAUnseenAvg(aAvg float64, aSamples uint64, bAvg float64, bSamples ui
 		return 0
 	}
 	return (aAvg*float64(aSamples) + bAvg*float64(bSamples)) / float64(total)
+}
+
+// mergeFirstInitializedEWMA composes two consecutive EWMA histories exactly.
+// first is the public first-sample-initialized value; zero is the same history
+// evaluated from a zero initial value, which captures the additive response of
+// the second history when it is appended to the first.
+func mergeFirstInitializedEWMA(
+	aFirst, aZero float64,
+	aSamples uint64,
+	bFirst, bZero float64,
+	bSamples uint64,
+) (first, zero float64) {
+	if aSamples == 0 {
+		return bFirst, bZero
+	}
+	if bSamples == 0 {
+		return aFirst, aZero
+	}
+
+	decay := math.Pow(1-EWMAUnseenAlpha, float64(bSamples))
+	return decay*aFirst + bZero, decay*aZero + bZero
 }

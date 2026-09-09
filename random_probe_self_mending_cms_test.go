@@ -41,3 +41,25 @@ func TestRandomProbeUsesRegularTimingAndEWMA(t *testing.T) {
 		t.Errorf("EWMA unseen error = %v, want %v", got, EWMAUnseenAlpha)
 	}
 }
+
+func TestRandomProbeRelativeErrorIsInvariantToDeltaScale(t *testing.T) {
+	newSketch := func() *RandomProbeSelfMendingCountMinSketch {
+		s, err := NewRandomProbeSelfMendingCountMinSketch(1, 2, testSeed, 22, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	base, scaled := newSketch(), newSketch()
+	defer base.FreeCountSketch()
+	defer scaled.FreeCountSketch()
+
+	for i, delta := range []float64{2, 7, 3, 11} {
+		key := strconv.Itoa(i)
+		base.SelfMendingCMProcessing(key, delta)
+		scaled.SelfMendingCMProcessing(key, 100*delta)
+	}
+	if got, want := scaled.AvgRelativeUnseenError(), base.AvgRelativeUnseenError(); math.Abs(got-want) > 1e-12 {
+		t.Fatalf("AvgRelativeUnseenError = %v after scaling, want %v", got, want)
+	}
+}

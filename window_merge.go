@@ -65,17 +65,21 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 		return WindowStats{}, false
 	}
 	var (
-		samples      uint64
-		weightedAvg  float64 // sum(WeightedAvgUnseenError * samples)
-		weightedEWMA float64 // sum(WeightedAvgEWMAUnseenError * samples)
-		maxCol, row  int
-		lastIndex    int64
+		samples              uint64
+		weightedAvg          float64 // sum(WeightedAvgUnseenError * samples)
+		weightedEWMA         float64 // sum(WeightedAvgEWMAUnseenError * samples)
+		weightedRelativeAvg  float64
+		weightedRelativeEWMA float64
+		maxCol, row          int
+		lastIndex            int64
 	)
 	for _, w := range wins {
 		samples += w.samples
 		if w.samples > 0 {
 			weightedAvg += w.cms.WeightedAvgUnseenError() * float64(w.samples)
 			weightedEWMA += w.cms.WeightedAvgEWMAUnseenError() * float64(w.samples)
+			weightedRelativeAvg += w.cms.WeightedAvgRelativeUnseenError() * float64(w.samples)
+			weightedRelativeEWMA += w.cms.WeightedAvgEWMARelativeUnseenError() * float64(w.samples)
 		}
 		if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
 			maxCol = col
@@ -90,6 +94,8 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 	if samples > 0 {
 		stats.WeightedAvgUnseenError = weightedAvg / float64(samples)
 		stats.WeightedAvgEWMAUnseenError = weightedEWMA / float64(samples)
+		stats.WeightedAvgRelativeUnseenError = weightedRelativeAvg / float64(samples)
+		stats.WeightedAvgEWMARelativeUnseenError = weightedRelativeEWMA / float64(samples)
 	}
 	return stats, true
 }

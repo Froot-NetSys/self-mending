@@ -12,6 +12,16 @@ const (
 	EWMAUnseenAlpha = 0.01
 )
 
+// updateEWMA applies the EWMA definition shared by all self-mending sketches.
+// observationCount includes observation; the first observation initializes the
+// average instead of being blended with an artificial zero history.
+func updateEWMA(previous, observation float64, observationCount uint64) float64 {
+	if observationCount <= 1 {
+		return observation
+	}
+	return EWMAUnseenAlpha*observation + (1-EWMAUnseenAlpha)*previous
+}
+
 type SelfMendingCountMinSketch struct {
 	row       int
 	subCol    int
@@ -173,19 +183,13 @@ func (s *SelfMendingCountMinSketch) SelfMendingCMProcessing(key string, delta fl
 	s.unseenSum[next] += unseenError
 	s.unseenSamples[next]++
 
-	// Initialize from the first observation so a short, high-error window does
-	// not dilute its controller signal against an artificial zero history.
-	if s.unseenSamples[next] == 1 {
-		s.EWMAUnseenAvg[next] = unseenError
-	} else {
-		s.EWMAUnseenAvg[next] =
-			EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.EWMAUnseenAvg[next]
-	}
+	s.EWMAUnseenAvg[next] =
+		updateEWMA(s.EWMAUnseenAvg[next], unseenError, s.unseenSamples[next])
 
-	// Global chronological EWMA. Unlike the per-sub-sketch EWMA, this uses
-	// a zero-initialized recurrence so ordered sketches can be merged exactly.
+	// Keep the chronological EWMA on the same first-sample-initialized
+	// definition as every per-sketch EWMA.
 	s.totalEWMAUnseenAvg =
-		EWMAUnseenAlpha*unseenError + (1-EWMAUnseenAlpha)*s.totalEWMAUnseenAvg
+		updateEWMA(s.totalEWMAUnseenAvg, unseenError, s.totalInsertedElements)
 
 	// Relative unseen error, normalized by the number of elements inserted
 	// into the entire self-mending structure so far.

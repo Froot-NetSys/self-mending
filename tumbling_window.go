@@ -278,9 +278,7 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
 	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(
-		s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol,
-	)
+	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	if err != nil {
 		return err
 	}
@@ -465,6 +463,7 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.InitCol <= 0 {
 		return nil, errors.New("TumblingWindowManager: InitCol must be positive")
 	}
+
 	// Width clamps: defaults and evenness.
 	if cfg.GlobalMinCMSCol <= 1 {
 		cfg.GlobalMinCMSCol = CM_MIN_COL_NO

@@ -137,6 +137,7 @@ type groupedSelfMendingCountMinSketch struct {
 	relativeUnseenSum []float64
 
 	totalInsertedElements uint64
+	totalInsertedMass     float64
 	totalEWMAUnseenAvg    float64
 }
 
@@ -388,6 +389,7 @@ func (s *groupedSelfMendingCountMinSketch) SelfMendingCMProcessing(
 
 	s.insertedElements[update.sketchIndex]++
 	s.totalInsertedElements++
+	s.totalInsertedMass += AbsFloat64(delta)
 
 	s.recordUnseenError(probe.sketchIndex, unseenError)
 }
@@ -412,10 +414,10 @@ func (s *groupedSelfMendingCountMinSketch) recordUnseenError(
 	)
 
 	relativeUnseenError := 0.0
-	if s.totalInsertedElements > 0 {
+	if s.totalInsertedMass > 0 {
 		relativeUnseenError =
-			unseenError /
-				float64(s.totalInsertedElements)
+			AbsFloat64(unseenError) /
+				s.totalInsertedMass
 	}
 
 	s.relativeUnseenSum[probeIndex] +=

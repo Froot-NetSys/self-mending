@@ -41,20 +41,56 @@ func (s ScaledUnseenErrorCountMinSketch) ScaledEWMAUnseenError() (value float64,
 }
 
 func (s ScaledUnseenErrorCountMinSketch) scaledUnseenError(ewma bool) (float64, bool) {
+	means := make([]float64, len(s.insertedElements))
+	for i := range means {
+		means[i] = s.AvgUnseenError(i)
+		if ewma {
+			means[i] = s.EWMAUnseenError(i)
+		}
+	}
+	return insertionWeightedUnseenError(
+		s.insertedElements, s.unseenSamples, means,
+	)
+}
+
+// ScaledAvgUnseenError returns the insertion-count-weighted aggregate for any
+// regular multi-sub-sketch probe policy, including cyclic-next and
+// random-other.
+func (s SelfMendingCountMinSketch) ScaledAvgUnseenError() (float64, bool) {
+	means := make([]float64, len(s.insertedElements))
+	for i := range means {
+		means[i] = s.AvgUnseenError(i)
+	}
+	return insertionWeightedUnseenError(
+		s.insertedElements, s.unseenSamples, means,
+	)
+}
+
+// ScaledAvgUnseenError returns the insertion-count-weighted aggregate for the
+// paired and interleaved multi-sub-sketch implementations.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvgUnseenError() (float64, bool) {
+	means := make([]float64, len(s.insertedElements))
+	for i := range means {
+		if s.unseenSamples[i] != 0 {
+			means[i] = s.unseenSum[i] / float64(s.unseenSamples[i])
+		}
+	}
+	return insertionWeightedUnseenError(
+		s.insertedElements, s.unseenSamples, means,
+	)
+}
+
+func insertionWeightedUnseenError(insertions, samples []uint64, means []float64) (float64, bool) {
 	var weightedSum float64
 	var total uint64
-	for i, count := range s.insertedElements {
+	for i, count := range insertions {
 		if count == 0 {
 			continue
 		}
-		if s.unseenSamples[i] == 0 {
+		if samples[i] == 0 {
 			return 0, false
 		}
-		mean := s.AvgUnseenError(i)
-		if ewma {
-			mean = s.EWMAUnseenError(i)
-		}
-		weightedSum += float64(count) * mean
+		weightedSum += float64(count) * means[i]
 		total += count
 	}
 	if total == 0 {

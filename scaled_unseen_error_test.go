@@ -60,6 +60,63 @@ func TestScaledUnseenErrorAvailability(t *testing.T) {
 	}
 }
 
+func TestScaledUnseenErrorAggregationForAllSubSketchImplementations(t *testing.T) {
+	check := func(t *testing.T, insertions, samples []uint64, sums []float64, got func() (float64, bool)) {
+		t.Helper()
+		copy(insertions, []uint64{100, 10})
+		copy(samples, []uint64{10, 100})
+		copy(sums, []float64{100, 100})
+		value, ok := got()
+		if !ok || math.Abs(value-1010.0/110) > 1e-12 {
+			t.Fatalf("scaled mean = %v, %v", value, ok)
+		}
+	}
+
+	regular, err := NewSelfMeasuringCountMinSketchWithProbePolicy(2, 32, 2, 42, 7, 4, ProbeRandomOther, 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.FreeCountSketch()
+	check(t, regular.insertedElements, regular.unseenSamples, regular.unseenSum, regular.ScaledAvgUnseenError)
+
+	constructors := []struct {
+		name string
+		new  func() (*groupedSelfMendingCountMinSketch, error)
+	}{
+		{"paired", func() (*groupedSelfMendingCountMinSketch, error) {
+			s, e := NewPairedSelfMendingCountMinSketch(2, 32, 2, 42, 7, 4)
+			if e != nil {
+				return nil, e
+			}
+			return s.groupedSelfMendingCountMinSketch, nil
+		}},
+		{"cyclic-interleaved", func() (*groupedSelfMendingCountMinSketch, error) {
+			s, e := NewCyclicInterleavedSelfMendingCountMinSketch(2, 32, 2, 42, 7, 4)
+			if e != nil {
+				return nil, e
+			}
+			return s.groupedSelfMendingCountMinSketch, nil
+		}},
+		{"round-robin-interleaved", func() (*groupedSelfMendingCountMinSketch, error) {
+			s, e := NewRoundRobinInterleavedSelfMendingCountMinSketch(2, 32, 2, 42, 7, 4)
+			if e != nil {
+				return nil, e
+			}
+			return s.groupedSelfMendingCountMinSketch, nil
+		}},
+	}
+	for _, constructor := range constructors {
+		t.Run(constructor.name, func(t *testing.T) {
+			s, err := constructor.new()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.FreeCountSketch()
+			check(t, s.insertedElements, s.unseenSamples, s.unseenSum, s.ScaledAvgUnseenError)
+		})
+	}
+}
+
 func TestScaledUnseenErrorPreservesRegularObservations(t *testing.T) {
 	s := newScaledTestSketch(t, 2)
 	regular, err := NewSelfMeasuringCountMinSketchWithSubSketches(2, 32, 2, 42, 7, 4)

@@ -126,6 +126,10 @@ func evaluationFactories(columns, subSketches int) []evaluationFactory {
 			s := base(t, ProbeRandomOther)
 			return evaluationSketch{"random-other", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.WeightedAvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
 		}},
+		{name: "scaled-random-other", new: func(t *testing.T) evaluationSketch {
+			s := base(t, ProbeRandomOther)
+			return evaluationSketch{"scaled-random-other", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, s.ScaledAvgUnseenError, func() { _ = s.FreeCountSketch() }, 0}
+		}},
 		{name: "scaled-cyclic", new: func(t *testing.T) evaluationSketch {
 			s, err := NewScaledUnseenErrorCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
 			if err != nil {
@@ -140,12 +144,26 @@ func evaluationFactories(columns, subSketches int) []evaluationFactory {
 			}
 			return evaluationSketch{"paired", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.WeightedAvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
 		}},
+		{name: "scaled-paired", new: func(t *testing.T) evaluationSketch {
+			s, err := NewPairedSelfMendingCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return evaluationSketch{"scaled-paired", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, s.ScaledAvgUnseenError, func() { _ = s.FreeCountSketch() }, 0}
+		}},
 		{name: "cyclic-interleaved", new: func(t *testing.T) evaluationSketch {
 			s, err := NewCyclicInterleavedSelfMendingCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return evaluationSketch{"cyclic-interleaved", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.WeightedAvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
+		}},
+		{name: "scaled-cyclic-interleaved", new: func(t *testing.T) evaluationSketch {
+			s, err := NewCyclicInterleavedSelfMendingCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return evaluationSketch{"scaled-cyclic-interleaved", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, s.ScaledAvgUnseenError, func() { _ = s.FreeCountSketch() }, 0}
 		}},
 		{name: "round-robin-interleaved", new: func(t *testing.T) evaluationSketch {
 			s, err := NewRoundRobinInterleavedSelfMendingCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
@@ -154,12 +172,19 @@ func evaluationFactories(columns, subSketches int) []evaluationFactory {
 			}
 			return evaluationSketch{"round-robin-interleaved", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.WeightedAvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
 		}},
-		{name: "random-column", new: func(t *testing.T) evaluationSketch {
+		{name: "scaled-round-robin-interleaved", new: func(t *testing.T) evaluationSketch {
+			s, err := NewRoundRobinInterleavedSelfMendingCountMinSketch(CM_ROW_NO, columns, subSketches, testSeed, benchSplit, globalMin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return evaluationSketch{"scaled-round-robin-interleaved", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, s.ScaledAvgUnseenError, func() { _ = s.FreeCountSketch() }, 0}
+		}},
+		{name: "random-column (no subsketch, Ting's)", new: func(t *testing.T) evaluationSketch {
 			s, err := NewRandomProbeSelfMendingCountMinSketch(CM_ROW_NO, columns, testSeed, 22, CM_MIN_COL_NO)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return evaluationSketch{"random-column", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.AvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
+			return evaluationSketch{"random-column (no subsketch, Ting's)", func(k string) { s.SelfMendingCMProcessing(k, 1) }, s.EstimateString, func() (float64, bool) { return s.AvgUnseenError(), true }, func() { _ = s.FreeCountSketch() }, 0}
 		}},
 	}
 }
@@ -286,8 +311,10 @@ func writeFacetedMemorySVG(path, title, yLabel string, results []methodEvalResul
 	plotH := float64(height) - top - bottom
 	colors := map[string]string{
 		"fixed-cms": "#666666", "cyclic-next": "#0072B2", "random-other": "#D55E00",
-		"scaled-cyclic": "#009E73", "paired": "#CC79A7", "cyclic-interleaved": "#E69F00",
-		"round-robin-interleaved": "#56B4E9", "random-column": "#000000",
+		"scaled-random-other": "#A63D00", "scaled-cyclic": "#009E73", "paired": "#CC79A7",
+		"scaled-paired": "#8E4A78", "cyclic-interleaved": "#E69F00", "scaled-cyclic-interleaved": "#9C6B00",
+		"round-robin-interleaved": "#56B4E9", "scaled-round-robin-interleaved": "#306F91",
+		"random-column (no subsketch, Ting's)": "#000000",
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d"><rect width="100%%" height="100%%" fill="white"/><style>text{font-family:sans-serif;fill:#222}.axis{stroke:#555}.grid{stroke:#ddd}.dot{stroke:#222;stroke-width:1}.line{fill:none;stroke-width:1.5;opacity:.65}</style>`, width, height, width, height)
@@ -330,7 +357,12 @@ func writeFacetedMemorySVG(path, title, yLabel string, results []methodEvalResul
 			}
 		}
 	}
-	orderedMethods := []string{"fixed-cms", "cyclic-next", "random-other", "scaled-cyclic", "paired", "cyclic-interleaved", "round-robin-interleaved", "random-column"}
+	orderedMethods := []string{
+		"fixed-cms", "cyclic-next", "scaled-cyclic", "random-other",
+		"scaled-random-other", "paired", "scaled-paired", "cyclic-interleaved",
+		"scaled-cyclic-interleaved", "round-robin-interleaved",
+		"scaled-round-robin-interleaved", "random-column (no subsketch, Ting's)",
+	}
 	presentMethods := map[string]bool{}
 	for _, r := range results {
 		if _, ok := metric(r); ok {
@@ -343,7 +375,7 @@ func writeFacetedMemorySVG(path, title, yLabel string, results []methodEvalResul
 			methods = append(methods, method)
 		}
 	}
-	legendY := float64(height) - 42
+	legendY := float64(height) - 60
 	for i, method := range methods {
 		x := left + float64(i%4)*285
 		y := legendY + float64(i/4)*20
@@ -426,13 +458,13 @@ func writeEvaluationSummary(path string, n, support int, zipfS float64, results 
 		"- `fixed-cms`: one conventional fixed-size CMS using the same total-column budget, without unseen-error probing. It appears only in the accuracy-memory figure.\n"+
 		"- `cyclic-next`: separate sub-sketch CMSes; an update to sub-sketch i probes (i+1) mod N.\n"+
 		"- `random-other`: separate sub-sketch CMSes; each update reproducibly probes a randomly selected non-owning sub-sketch (`ProbeRandomOther`).\n"+
-		"- `scaled-cyclic`: the cyclic-next sketch with insertion-count-weighted aggregation of each target sub-sketch's unseen-error mean. Its point estimates are unchanged.\n"+
+		"- `scaled-*`: the corresponding multi-sub-sketch method with insertion-count-weighted aggregation of each target sub-sketch's unseen-error mean. Point estimates are unchanged.\n"+
 		"- `paired`: sub-sketches stored in two-lane interleaved pairs; each update probes its paired partner.\n"+
 		"- `cyclic-interleaved`: all sub-sketch lanes share one interleaved backing; each update probes the next cyclic lane.\n"+
 		"- `round-robin-interleaved`: all lanes share one interleaved backing; successive updates from a source rotate through every other lane.\n"+
-		"- `random-column`: a single CMS that probes a random non-key column in each row. This is distinct from `random-other`, which selects another sub-sketch.\n\n"+
+		"- `random-column (no subsketch, Ting's)`: a single CMS that probes a random non-key column in each row. It has no sub-sketch aggregation to scale and is distinct from `random-other`.\n\n"+
 		"![Accuracy versus memory](accuracy-memory.svg)\n\n![Unseen-error calibration](unseen-error.svg)\n\nRaw data: [results.csv](results.csv).\n\n"+
-		"The sub-sketch probe policies have the same point-estimate accuracy at a fixed sub-sketch count and total column count because probing changes only the error signal, not the routed update. `scaled-cyclic` likewise has the same point-estimate path as `cyclic-next`; it differs only in unseen-error aggregation. In this run, the closest multiplicative unseen-error calibration was `%s` with %d sub-sketches at %d total columns (estimate/actual %.4f).\n",
+		"Each `scaled-*` method has the same point-estimate path as its unscaled counterpart; only unseen-error aggregation differs. In this run, the closest multiplicative unseen-error calibration was `%s` with %d sub-sketches at %d total columns (estimate/actual %.4f).\n",
 		n, support, zipfS, bestUnseen.Method, bestUnseen.SubSketches, bestUnseen.Columns, bestUnseen.UnseenEstimateRatio)
 	return os.WriteFile(path, []byte(body), 0o644)
 }

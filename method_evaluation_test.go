@@ -43,11 +43,11 @@ func TestMethodEvaluation(t *testing.T) {
 		for _, factory := range evaluationFactories(columns) {
 			result := runMethodEvaluation(t, factory, stream, truth)
 			result.Columns = columns
-			result.HeapBytes = measureFactoryHeap(t, factory)
+			result.MemoryUsageBytes = measureFactoryMemory(t, factory)
 			results = append(results, result)
-			t.Logf("method=%s columns=%d mean_rel=%.6g p99_rel=%.6g actual_unseen=%.6g estimated_unseen=%.6g heap_kib=%.1f",
+			t.Logf("method=%s columns=%d mean_rel=%.6g p99_rel=%.6g actual_unseen=%.6g estimated_unseen=%.6g memory_kib=%.1f",
 				result.Method, columns, result.MeanRelativeError, result.P99RelativeError,
-				result.ActualUnseenError, result.EstimatedUnseenError, float64(result.HeapBytes)/1024)
+				result.ActualUnseenError, result.EstimatedUnseenError, float64(result.MemoryUsageBytes)/1024)
 		}
 	}
 
@@ -82,7 +82,7 @@ type evaluationFactory struct {
 type methodEvalResult struct {
 	Method                  string
 	Columns                 int
-	HeapBytes               int64
+	MemoryUsageBytes        int64
 	MeanRelativeError       float64
 	P99RelativeError        float64
 	MaxRelativeError        float64
@@ -181,7 +181,7 @@ func runMethodEvaluation(t *testing.T, factory evaluationFactory, stream []strin
 	}
 }
 
-func measureFactoryHeap(t *testing.T, factory evaluationFactory) int64 {
+func measureFactoryMemory(t *testing.T, factory evaluationFactory) int64 {
 	return perSketchHeap(t, 32, func() func() {
 		s := factory.new(t)
 		return s.close
@@ -225,17 +225,17 @@ func writeEvaluationCSV(path string, results []methodEvalResult) error {
 	}
 	defer f.Close()
 	w := csv.NewWriter(f)
-	_ = w.Write([]string{"method", "columns", "heap_bytes", "mean_relative_error", "p99_relative_error", "max_relative_error", "actual_unseen_error", "estimated_unseen_error", "unseen_absolute_error", "unseen_estimate_ratio", "available"})
+	_ = w.Write([]string{"method", "columns", "memory_usage_bytes", "mean_relative_error", "p99_relative_error", "max_relative_error", "actual_unseen_error", "estimated_unseen_error", "unseen_absolute_error", "unseen_estimate_ratio", "available"})
 	for _, r := range results {
-		_ = w.Write([]string{r.Method, strconv.Itoa(r.Columns), strconv.FormatInt(r.HeapBytes, 10), fmt.Sprintf("%.9g", r.MeanRelativeError), fmt.Sprintf("%.9g", r.P99RelativeError), fmt.Sprintf("%.9g", r.MaxRelativeError), fmt.Sprintf("%.9g", r.ActualUnseenError), fmt.Sprintf("%.9g", r.EstimatedUnseenError), fmt.Sprintf("%.9g", r.UnseenAbsoluteError), fmt.Sprintf("%.9g", r.UnseenEstimateRatio), strconv.FormatBool(r.UnseenEstimateAvailable)})
+		_ = w.Write([]string{r.Method, strconv.Itoa(r.Columns), strconv.FormatInt(r.MemoryUsageBytes, 10), fmt.Sprintf("%.9g", r.MeanRelativeError), fmt.Sprintf("%.9g", r.P99RelativeError), fmt.Sprintf("%.9g", r.MaxRelativeError), fmt.Sprintf("%.9g", r.ActualUnseenError), fmt.Sprintf("%.9g", r.EstimatedUnseenError), fmt.Sprintf("%.9g", r.UnseenAbsoluteError), fmt.Sprintf("%.9g", r.UnseenEstimateRatio), strconv.FormatBool(r.UnseenEstimateAvailable)})
 	}
 	w.Flush()
 	return w.Error()
 }
 
 func writeAccuracyMemorySVG(path string, results []methodEvalResult) error {
-	return writeScatterSVG(path, "Accuracy vs live heap (lower is better)", "live heap (KiB)", "mean relative error", results,
-		func(r methodEvalResult) float64 { return float64(r.HeapBytes) / 1024 }, func(r methodEvalResult) float64 { return r.MeanRelativeError }, false)
+	return writeScatterSVG(path, "Accuracy vs memory usage (lower is better)", "memory usage per sketch (KiB)", "mean relative error", results,
+		func(r methodEvalResult) float64 { return float64(r.MemoryUsageBytes) / 1024 }, func(r methodEvalResult) float64 { return r.MeanRelativeError }, false)
 }
 
 func writeUnseenSVG(path string, results []methodEvalResult) error {
@@ -307,6 +307,19 @@ func writeEvaluationSummary(path string, n, support int, zipfS float64, results 
 			bestUnseen = r
 		}
 	}
-	body := fmt.Sprintf("# Method evaluation\n\nReproduce from the repository root:\n\n```bash\nRUN_METHOD_EVAL=1 EVAL_N=%d EVAL_SUPPORT=%d EVAL_ZIPF_S=%g EVAL_COLUMNS=512,1024,2048,4096 EVAL_OUTPUT_DIR=docs/evaluation go test -run '^TestMethodEvaluation$' -v -count=1\n```\n\nThe workload is a deterministic Zipf stream (seed 645235432), with four sub-sketches and identical hash/split seeds. Heap values are average live-heap deltas over 32 simultaneously live sketches after two garbage collections. They are useful for relative comparison and can vary by Go version and host.\n\n![Accuracy versus memory](accuracy-memory.svg)\n\n![Unseen-error calibration](unseen-error.svg)\n\nRaw data: [results.csv](results.csv).\n\nThe sub-sketch methods have the same point-estimate accuracy at a fixed total column count because probing changes only the error signal, not the routed update. `scaled-cyclic` likewise has the same point-estimate path as `cyclic-next`; it differs only in unseen-error aggregation. In this run, the closest multiplicative unseen-error calibration was `%s` at %d columns (estimate/actual %.4f).\n", n, support, zipfS, bestUnseen.Method, bestUnseen.Columns, bestUnseen.UnseenEstimateRatio)
+	body := fmt.Sprintf("# Method evaluation\n\n"+
+		"Reproduce from the repository root:\n\n```bash\nRUN_METHOD_EVAL=1 EVAL_N=%d EVAL_SUPPORT=%d EVAL_ZIPF_S=%g EVAL_COLUMNS=512,1024,2048,4096 EVAL_OUTPUT_DIR=docs/evaluation go test -run '^TestMethodEvaluation$' -v -count=1\n```\n\n"+
+		"The workload is a deterministic Zipf stream (seed 645235432), with four sub-sketches and identical hash/split seeds. Memory usage is the average post-GC memory retained by each active sketch, measured across 32 simultaneously live sketches. It is useful for relative comparison and can vary by Go version and host; it does not represent peak process RSS.\n\n"+
+		"## Figure labels\n\n"+
+		"- `cyclic-next`: separate sub-sketch CMSes; an update to sub-sketch i probes (i+1) mod N.\n"+
+		"- `random-other`: separate sub-sketch CMSes; each update reproducibly probes a randomly selected non-owning sub-sketch (`ProbeRandomOther`).\n"+
+		"- `scaled-cyclic`: the cyclic-next sketch with insertion-count-weighted aggregation of each target sub-sketch's unseen-error mean. Its point estimates are unchanged.\n"+
+		"- `paired`: sub-sketches stored in two-lane interleaved pairs; each update probes its paired partner.\n"+
+		"- `cyclic-interleaved`: all sub-sketch lanes share one interleaved backing; each update probes the next cyclic lane.\n"+
+		"- `round-robin-interleaved`: all lanes share one interleaved backing; successive updates from a source rotate through every other lane.\n"+
+		"- `random-column`: a single CMS that probes a random non-key column in each row. This is distinct from `random-other`, which selects another sub-sketch.\n\n"+
+		"![Accuracy versus memory](accuracy-memory.svg)\n\n![Unseen-error calibration](unseen-error.svg)\n\nRaw data: [results.csv](results.csv).\n\n"+
+		"The sub-sketch methods have the same point-estimate accuracy at a fixed total column count because probing changes only the error signal, not the routed update. `scaled-cyclic` likewise has the same point-estimate path as `cyclic-next`; it differs only in unseen-error aggregation. In this run, the closest multiplicative unseen-error calibration was `%s` at %d columns (estimate/actual %.4f).\n",
+		n, support, zipfS, bestUnseen.Method, bestUnseen.Columns, bestUnseen.UnseenEstimateRatio)
 	return os.WriteFile(path, []byte(body), 0o644)
 }

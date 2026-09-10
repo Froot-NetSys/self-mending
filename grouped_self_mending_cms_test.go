@@ -6,6 +6,158 @@ import (
 	"testing"
 )
 
+func keysForGroupedSplits(
+	t *testing.T,
+	sketch *groupedSelfMendingCountMinSketch,
+) []string {
+	t.Helper()
+
+	keys := make([]string, sketch.NumSubSketches())
+	found := 0
+	for candidate := 0; found < len(keys); candidate++ {
+		key := strconv.Itoa(candidate)
+		index := sketch.splitIndex(key)
+		if keys[index] == "" {
+			keys[index] = key
+			found++
+		}
+	}
+	return keys
+}
+
+func TestGroupedSelfMendingConstructorsValidateConfiguration(t *testing.T) {
+	tests := []struct {
+		name string
+		new  func() error
+	}{
+		{
+			name: "paired requires an even sub-sketch count",
+			new: func() error {
+				_, err := NewPairedSelfMendingCountMinSketch(
+					1, 6, 3, testSeed, 31337, 6,
+				)
+				return err
+			},
+		},
+		{
+			name: "cyclic requires at least two sub-sketches",
+			new: func() error {
+				_, err := NewCyclicInterleavedSelfMendingCountMinSketch(
+					1, 4, 1, testSeed, 31337, 4,
+				)
+				return err
+			},
+		},
+		{
+			name: "columns must divide evenly",
+			new: func() error {
+				_, err := NewRoundRobinInterleavedSelfMendingCountMinSketch(
+					1, 5, 4, testSeed, 31337, 4,
+				)
+				return err
+			},
+		},
+		{
+			name: "global minimum must divide evenly",
+			new: func() error {
+				_, err := NewPairedSelfMendingCountMinSketch(
+					1, 4, 4, testSeed, 31337, 6,
+				)
+				return err
+			},
+		},
+		{
+			name: "internal probe mode must be valid",
+			new: func() error {
+				_, err := newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
+					rows:               1,
+					totalColumns:       4,
+					numSubSketches:     4,
+					lanesPerGroup:      2,
+					probeMode:          probeMode(255),
+					seed:               testSeed,
+					splitSeed:          31337,
+					globalMinCMSColumn: 4,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.new(); err == nil {
+				t.Fatal("expected constructor error")
+			}
+		})
+	}
+}
+
+func TestSplitFromHashUsesMaskAndModuloFallback(t *testing.T) {
+	tests := []struct {
+		name           string
+		subSketches    int
+		wantPowerOfTwo bool
+	}{
+		{name: "power of two", subSketches: 4, wantPowerOfTwo: true},
+		{name: "regular modulo", subSketches: 6, wantPowerOfTwo: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sketch, err := NewPairedSelfMendingCountMinSketch(
+				1,
+				test.subSketches*8,
+				test.subSketches,
+				testSeed,
+				31337,
+				test.subSketches,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sketch.FreeCountSketch()
+
+			if sketch.subSketchPowerOfTwo != test.wantPowerOfTwo {
+				t.Fatalf(
+					"subSketchPowerOfTwo = %t, want %t",
+					sketch.subSketchPowerOfTwo,
+					test.wantPowerOfTwo,
+				)
+			}
+
+			for _, hash := range []uint64{0, 1, 7, 127, 1<<32 + 17, ^uint64(0)} {
+				mixed := (hash ^ (uint64(sketch.splitSeed) * goldenRatio64)) *
+					splitMixMultiplier
+				want := int((mixed >> 32) % uint64(test.subSketches))
+				if got := sketch.splitFromHash(hash); got != want {
+					t.Fatalf("splitFromHash(%d) = %d, want %d", hash, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPairedSelfMendingPublicAliases(t *testing.T) {
+	sketch, err := NewPairedSelfMendingCountMinSketch(
+		1, 2, 2, testSeed, 31337, 2,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sketch.Update("key", 2)
+	if got := sketch.Estimate("key"); got != 2 {
+		t.Fatalf("Estimate after Update = %v, want 2", got)
+	}
+	if err := sketch.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if err := sketch.Close(); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+}
+
 func TestPairedSelfMendingSubSketchEWMAStartsFromFirstSample(t *testing.T) {
 	sketch, err := NewPairedSelfMendingCountMinSketch(
 		1, 2, 2, testSeed, 31337, 2,
@@ -15,14 +167,7 @@ func TestPairedSelfMendingSubSketchEWMAStartsFromFirstSample(t *testing.T) {
 	}
 	defer sketch.FreeCountSketch()
 
-	keys := [2]string{}
-	for candidate := 0; keys[0] == "" || keys[1] == ""; candidate++ {
-		key := strconv.Itoa(candidate)
-		index := sketch.splitIndex(key)
-		if keys[index] == "" {
-			keys[index] = key
-		}
-	}
+	keys := keysForGroupedSplits(t, sketch.groupedSelfMendingCountMinSketch)
 
 	// The three inserts into sub-sketch 1 observe an empty partner. Each insert
 	// into sub-sketch 0 then observes an unseen error of three in sub-sketch 1.
@@ -86,17 +231,7 @@ func TestOriginalPairedAndCyclicInterleavedProbeDifferentNeighbors(t *testing.T)
 	}
 	defer cyclic.FreeCountSketch()
 
-	keys := [4]string{}
-	for candidate := 0; ; candidate++ {
-		key := strconv.Itoa(candidate)
-		index := paired.splitIndex(key)
-		if keys[index] == "" {
-			keys[index] = key
-		}
-		if keys[0] != "" && keys[1] != "" && keys[2] != "" && keys[3] != "" {
-			break
-		}
-	}
+	keys := keysForGroupedSplits(t, paired.groupedSelfMendingCountMinSketch)
 
 	for i := 0; i < 3; i++ {
 		paired.SelfMendingCMProcessing(keys[2], 1)
@@ -200,17 +335,7 @@ func TestRoundRobinInterleavedCyclesPerSourceSketch(t *testing.T) {
 	}
 	defer sketch.FreeCountSketch()
 
-	keys := [subSketches]string{}
-	for candidate := 0; ; candidate++ {
-		key := strconv.Itoa(candidate)
-		index := sketch.splitIndex(key)
-		if keys[index] == "" {
-			keys[index] = key
-		}
-		if keys[0] != "" && keys[1] != "" {
-			break
-		}
-	}
+	keys := keysForGroupedSplits(t, sketch.groupedSelfMendingCountMinSketch)
 
 	// Source 0 independently probes 1, 2, 3, then wraps to 1.
 	for insertion := 0; insertion < 4; insertion++ {

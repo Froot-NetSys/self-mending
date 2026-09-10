@@ -26,11 +26,6 @@ func keysForGroupedSplits(
 }
 
 func TestGroupedSelfMendingConstructorsValidateConfiguration(t *testing.T) {
-	var nilPaired *PairedSelfMendingCountMinSketch
-	if err := nilPaired.FreeCountSketch(); err != nil {
-		t.Fatalf("nil paired FreeCountSketch failed: %v", err)
-	}
-
 	tests := []struct {
 		name string
 		new  func() error

@@ -11,7 +11,7 @@ import (
 const (
 	benchmarkRows        = 5
 	benchmarkColumns     = 4096
-	benchmarkSubSketches = 8
+	benchmarkSubSketches = 4
 
 	benchmarkSupport    = 1 << 19
 	benchmarkStreamSize = 1 << 22

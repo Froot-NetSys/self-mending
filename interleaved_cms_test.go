@@ -41,13 +41,13 @@ func TestColumnOffsetUsesMaskAndModuloFallback(t *testing.T) {
 }
 
 func TestFusedHashPathsMatchPositionPaths(t *testing.T) {
-	fused, err := newInterleavedCountMinSketch(5, 50, 3, testSeed, 10)
+	fused, err := newInterleavedCountMinSketch(5, 50, 4, testSeed, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fused.release()
 
-	reference, err := newInterleavedCountMinSketch(5, 50, 3, testSeed, 10)
+	reference, err := newInterleavedCountMinSketch(5, 50, 4, testSeed, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +78,21 @@ func TestFusedHashPathsMatchPositionPaths(t *testing.T) {
 			)
 		}
 	}
+}
+
+func TestFusedHashPathRejectsPageStraddlingGroups(t *testing.T) {
+	sketch, err := newInterleavedCountMinSketch(1, 43, 3, testSeed, 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.release()
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected page-straddling lane groups to panic")
+		}
+	}()
+	sketch.updateAndEstimateFromHash(1, 2, 0, 1)
 }
 
 func TestNewInterleavedCountMinSketchValidatesConfiguration(t *testing.T) {

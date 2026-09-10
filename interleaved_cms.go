@@ -22,6 +22,9 @@ type interleavedCountMinSketch struct {
 	rows    int
 	columns int
 	lanes   int
+	// When lanes divides the page size, every lane group ends before or at a
+	// page boundary, so the hot path can skip its per-row boundary check.
+	groupsStayWithinPages bool
 
 	seed  uint64
 	pages [][]float64
@@ -93,17 +96,18 @@ func newInterleavedCountMinSketch(
 	}
 
 	return &interleavedCountMinSketch{
-		rows:                row,
-		columns:             col,
-		lanes:               lanes,
-		seed:                seed,
-		pages:               pages,
-		globalMinColumn:     globalMinCol,
-		globalMinColumnMask: uint64(globalMinCol - 1),
-		globalMinPowerOfTwo: globalMinPowerOfTwo,
-		indexBaseSize:       indexBaseSize,
-		indexBaseBits:       indexBaseBits,
-		routingDepth:        routingDepth(globalMinCol),
+		rows:                  row,
+		columns:               col,
+		lanes:                 lanes,
+		groupsStayWithinPages: lanes <= pageSizeFloats && pageSizeFloats%lanes == 0,
+		seed:                  seed,
+		pages:                 pages,
+		globalMinColumn:       globalMinCol,
+		globalMinColumnMask:   uint64(globalMinCol - 1),
+		globalMinPowerOfTwo:   globalMinPowerOfTwo,
+		indexBaseSize:         indexBaseSize,
+		indexBaseBits:         indexBaseBits,
+		routingDepth:          routingDepth(globalMinCol),
 	}, nil
 }
 
@@ -213,6 +217,9 @@ func (s *interleavedCountMinSketch) updateAndEstimateFromHash(
 	if updateLane == estimateLane {
 		panic("interleaved CMS: update and estimate lanes must differ")
 	}
+	if !s.groupsStayWithinPages {
+		panic("interleaved CMS: page-straddling lane groups are not implemented")
+	}
 
 	minimumMagnitude := math.MaxFloat64
 	best := 0.0
@@ -223,20 +230,10 @@ func (s *interleavedCountMinSketch) updateAndEstimateFromHash(
 		logicalIndex := rowBase + s.columnFromHash(rowHash>>32)
 		groupBase := logicalIndex * s.lanes
 		groupOffset := groupBase & pageMask
+		page := s.pages[groupBase>>pageShift]
 
-		var probedValue float64
-		if groupOffset+s.lanes <= pageSizeFloats {
-			page := s.pages[groupBase>>pageShift]
-			probedValue = page[groupOffset+estimateLane]
-			page[groupOffset+updateLane] += delta
-		} else {
-			updatePage, updateOffset :=
-				s.interleavedCell(logicalIndex, updateLane)
-			estimatePage, estimateOffset :=
-				s.interleavedCell(logicalIndex, estimateLane)
-			probedValue = estimatePage[estimateOffset]
-			updatePage[updateOffset] += delta
-		}
+		probedValue := page[groupOffset+estimateLane]
+		page[groupOffset+updateLane] += delta
 
 		if magnitude := AbsFloat64(probedValue); magnitude < minimumMagnitude {
 			minimumMagnitude = magnitude

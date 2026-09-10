@@ -9,7 +9,8 @@ const (
 	cms1 = 0
 	cms2 = 1
 
-	EWMAUnseenAlpha = 0.01
+	EWMAUnseenAlpha    = 0.01
+	splitMixMultiplier = 0xD6E8FEB86659FD93
 )
 
 // ProbePolicy selects which non-owning sub-sketch supplies an unseen-error
@@ -198,7 +199,7 @@ func (s *SelfMendingCountMinSketch) SetTimeRange(minTime, maxTime int64) {
 // decorrelated from the column derivation (which uses the low/high 32 bits of
 // the base hash directly), keeping the unseen-error cross-estimate unbiased.
 func (s SelfMendingCountMinSketch) splitFromHash(h uint64) int {
-	m := (h ^ (uint64(s.splitSeed) * goldenRatio64)) * 0xD6E8FEB86659FD93
+	m := (h ^ (uint64(s.splitSeed) * goldenRatio64)) * splitMixMultiplier
 	return int((m >> 32) % uint64(len(s.cm)))
 }
 

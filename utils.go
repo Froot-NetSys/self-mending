@@ -4,7 +4,7 @@ import "github.com/colega/zeropool"
 
 /* sketch configurations */
 const CM_ROW_NO int = 5
-const CM_COL_NO int = 4096
+const CM_COL_NO int = 8192
 const CM_MIN_COL_NO int = 128
 
 // Paged counter storage.

@@ -162,6 +162,23 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	if got := s.UnseenSamplesCMS2(); got != 2 {
 		t.Errorf("unseen samples cms2 = %d, want 2", got)
 	}
+	// The sub-sketch masses are 2 and 3, while their average unseen errors are
+	// 0 and 3, respectively: (2*0 + 3*3) / (2+3) = 1.8.
+	if got, want := s.ScaledAvg(), 1.8; math.Abs(got-want) > 1e-12 {
+		t.Errorf("mass-weighted average unseen error = %v, want %v", got, want)
+	}
+}
+
+func TestSelfMendingScaledAvgEmpty(t *testing.T) {
+	s, err := NewSelfMeasuringCountMinSketch(CM_ROW_NO, CM_COL_NO, testSeed, 12345, CM_MIN_COL_NO)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.FreeCountSketch()
+
+	if got := s.ScaledAvg(); got != 0 {
+		t.Errorf("mass-weighted average unseen error for empty sketch = %v, want 0", got)
+	}
 }
 
 func TestSelfMendingCountMinSketchCloneCopiesStateAndDoesNotShareStorage(t *testing.T) {

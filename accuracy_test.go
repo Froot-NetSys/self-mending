@@ -55,7 +55,7 @@ func defaultSketchParams() sketchParams {
 		//columns: envInt("SKETCH_COLUMNS", CM_COL_NO),
 		columns:         envInt("SKETCH_COLUMNS", 1024),
 		minColumns:      envInt("SKETCH_MIN_COLUMNS", CM_MIN_COL_NO),
-		subSketches:     envInt("SELF_MENDING_SUB_SKETCHES", 4),
+		subSketches:     envInt("SELF_MENDING_SUB_SKETCHES", 8),
 		hashSeed:        envUint64("SKETCH_HASH_SEED", testSeed),
 		splitSeed:       uint32(envUint64("SKETCH_SPLIT_SEED", uint64(benchSplit))),
 		randomProbeSeed: int64(envInt("RANDOM_PROBE_SEED", 22)),
@@ -390,7 +390,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	)
 	reportSelfMeasurement(
 		t, "regular",
-		sm.WeightedAvgUnseenError(),
+		sm.ScaledAvg(),
 		sm.WeightedAvgRelativeUnseenError(),
 		sm.TotalEWMAUnseenError(),
 		sm.WeightedAvgEWMAUnseenError(),

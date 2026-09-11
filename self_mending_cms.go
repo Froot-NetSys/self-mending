@@ -313,6 +313,24 @@ func (s SelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
 	return unseenTotalSum / float64(totalSamples)
 }
 
+// ScaledAvg returns the average unseen error across sub-sketches, weighting
+// each sub-sketch by the number of elements inserted into that same sub-sketch.
+func (s SelfMendingCountMinSketch) ScaledAvg() float64 {
+	var weightedSum float64
+	var totalMass uint64
+
+	for i := range s.cm {
+		mass := s.insertedElements[i]
+		weightedSum += s.AvgUnseenError(i) * float64(mass)
+		totalMass += mass
+	}
+
+	if totalMass == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalMass)
+}
+
 func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
 	var weightedSum float64
 	var totalSamples uint64

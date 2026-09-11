@@ -231,6 +231,41 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 	)
 
 	b.Run(
+		distribution+"/hashed-interleaved/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewHashedInterleavedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
 		distribution+"/random-probe",
 		func(b *testing.B) {
 			sketch, err :=

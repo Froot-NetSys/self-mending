@@ -167,6 +167,12 @@ func TestSelfMendingUnseenErrorDeterministic(t *testing.T) {
 	if got, want := s.ScaledAvg(), 1.8; math.Abs(got-want) > 1e-12 {
 		t.Errorf("mass-weighted average unseen error = %v, want %v", got, want)
 	}
+	if got, want := s.ScaledAvgRelative(), 0.405; math.Abs(got-want) > 1e-12 {
+		t.Errorf("mass-weighted relative unseen error = %v, want %v", got, want)
+	}
+	if got, want := s.ScaledAvgEWMA(), 1.8; math.Abs(got-want) > 1e-12 {
+		t.Errorf("mass-weighted EWMA unseen error = %v, want %v", got, want)
+	}
 }
 
 func TestSelfMendingScaledAvgEmpty(t *testing.T) {
@@ -178,6 +184,12 @@ func TestSelfMendingScaledAvgEmpty(t *testing.T) {
 
 	if got := s.ScaledAvg(); got != 0 {
 		t.Errorf("mass-weighted average unseen error for empty sketch = %v, want 0", got)
+	}
+	if got := s.ScaledAvgRelative(); got != 0 {
+		t.Errorf("mass-weighted relative unseen error for empty sketch = %v, want 0", got)
+	}
+	if got := s.ScaledAvgEWMA(); got != 0 {
+		t.Errorf("mass-weighted EWMA unseen error for empty sketch = %v, want 0", got)
 	}
 }
 

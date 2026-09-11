@@ -339,6 +339,34 @@ func TestRoundRobinInterleavedCyclesPerSourceSketch(t *testing.T) {
 	}
 }
 
+func TestGroupedSelfMendingScaledAvg(t *testing.T) {
+	sketch, err := NewRoundRobinInterleavedSelfMendingCountMinSketch(
+		1, 2, 2, testSeed, 31337, 2,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	if got := sketch.ScaledAvg(); got != 0 {
+		t.Fatalf("empty ScaledAvg() = %v, want 0", got)
+	}
+	if got := sketch.ScaledAvgRelative(); got != 0 {
+		t.Fatalf("empty ScaledAvgRelative() = %v, want 0", got)
+	}
+
+	sketch.insertedElements = []uint64{2, 3}
+	sketch.unseenSum = []float64{0, 6}
+	sketch.unseenSamples = []uint64{3, 2}
+	sketch.relativeUnseenSum = []float64{0, 1}
+	if got, want := sketch.ScaledAvg(), 1.8; got != want {
+		t.Errorf("ScaledAvg() = %v, want %v", got, want)
+	}
+	if got, want := sketch.ScaledAvgRelative(), 0.3; math.Abs(got-want) > 1e-12 {
+		t.Errorf("ScaledAvgRelative() = %v, want %v", got, want)
+	}
+}
+
 func TestRoundRobinInterleavedWithTwoSketchesUsesOnlyPartner(t *testing.T) {
 	sketch, err := NewRoundRobinInterleavedSelfMendingCountMinSketch(
 		1, 2, 2, testSeed, 31337, 2,
@@ -356,6 +384,37 @@ func TestRoundRobinInterleavedWithTwoSketchesUsesOnlyPartner(t *testing.T) {
 					"source %d insertion %d probes %d, want partner %d",
 					source, insertion, got, want,
 				)
+			}
+		}
+	}
+}
+
+func TestHashedInterleavedUsesInsertionCountForProbe(t *testing.T) {
+	const subSketches = 4
+	sketch, err := NewHashedInterleavedSelfMendingCountMinSketch(
+		1, subSketches, subSketches, testSeed, 31337, subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	for source := 0; source < subSketches; source++ {
+		seen := make([]bool, subSketches)
+		for insertion := uint64(0); insertion < 128; insertion++ {
+			sketch.insertedElements[source] = insertion
+			probe := sketch.probeIndex(source)
+			if probe == source || probe < 0 || probe >= subSketches {
+				t.Fatalf("source %d insertion %d probes invalid lane %d", source, insertion, probe)
+			}
+			if repeat := sketch.probeIndex(source); repeat != probe {
+				t.Fatalf("source %d insertion %d probes %d then %d", source, insertion, probe, repeat)
+			}
+			seen[probe] = true
+		}
+		for probe := 0; probe < subSketches; probe++ {
+			if probe != source && !seen[probe] {
+				t.Errorf("source %d never probes lane %d", source, probe)
 			}
 		}
 	}

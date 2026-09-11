@@ -28,6 +28,13 @@ type RoundRobinInterleavedSelfMendingCountMinSketch struct {
 	*groupedSelfMendingCountMinSketch
 }
 
+// HashedInterleavedSelfMendingCountMinSketch stores every logical sub-sketch
+// lane in one interleaved counter group. Its probe lane is selected by hashing
+// the number of elements already inserted into the source sub-sketch.
+type HashedInterleavedSelfMendingCountMinSketch struct {
+	*groupedSelfMendingCountMinSketch
+}
+
 // NewPairedSelfMendingCountMinSketch constructs a self-mending CMS whose
 // sub-sketches are interleaved in two-lane pairs.
 func NewPairedSelfMendingCountMinSketch(
@@ -116,8 +123,38 @@ func NewRoundRobinInterleavedSelfMendingCountMinSketch(
 	}, nil
 }
 
+// NewHashedInterleavedSelfMendingCountMinSketch constructs a self-mending CMS
+// that selects each probe by hashing the source lane's insertion count.
+func NewHashedInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*HashedInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
+		rows:               row,
+		totalColumns:       col,
+		numSubSketches:     numSubSketches,
+		lanesPerGroup:      numSubSketches,
+		probeMode:          probeHashedInsertionCount,
+		seed:               seed,
+		splitSeed:          splitSeed,
+		globalMinCMSColumn: globalMinCMSCol,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &HashedInterleavedSelfMendingCountMinSketch{
+		groupedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
 // groupedSelfMendingCountMinSketch is the common engine for the paired,
-// cyclic-interleaved, and round-robin-interleaved public variants.
+// cyclic-interleaved, round-robin-interleaved, and hashed-interleaved public
+// variants.
 type groupedSelfMendingCountMinSketch struct {
 	rows                int
 	columnsPerSubSketch int
@@ -146,6 +183,7 @@ const (
 	probePairedPartner probeMode = iota
 	probeCyclicNext
 	probeRoundRobin
+	probeHashedInsertionCount
 )
 
 type groupedCMSConfig struct {
@@ -185,7 +223,7 @@ func newGroupedSelfMendingCountMinSketch(
 			"grouped self-mending CMS: too many sub-sketches",
 		)
 	}
-	if selectedProbeMode > probeRoundRobin {
+	if selectedProbeMode > probeHashedInsertionCount {
 		return nil, errors.New(
 			"grouped self-mending CMS: invalid probe mode",
 		)
@@ -347,13 +385,31 @@ func (s *groupedSelfMendingCountMinSketch) probeIndex(
 		)
 		return (sketchIndex + probeOffset) %
 			s.numSubSketches
+	case probeHashedInsertionCount:
+		// Hash the zero-based insertion ordinal directly, without allocating or
+		// converting it to a string. Map into N-1 slots, then skip the source.
+		probe := int(hashInsertionCount(s.insertedElements[sketchIndex]) %
+			uint64(s.numSubSketches-1))
+		if probe >= sketchIndex {
+			probe++
+		}
+		return probe
 	default:
 		panic("grouped self-mending CMS: invalid probe mode")
 	}
 }
 
+// hashInsertionCount is the SplitMix64 finalizer specialized for integer
+// insertion counters. It is fast, deterministic, and allocation-free.
+func hashInsertionCount(count uint64) uint64 {
+	count += 0x9e3779b97f4a7c15
+	count = (count ^ (count >> 30)) * 0xbf58476d1ce4e5b9
+	count = (count ^ (count >> 27)) * 0x94d049bb133111eb
+	return count ^ (count >> 31)
+}
+
 // SelfMendingCMProcessing inserts delta into the selected sub-sketch and probes
-// the neighbor selected by this instance's explicit pairwise or cyclic mode.
+// the neighbor selected by this instance's probe mode.
 //
 // The key is hashed once, and interleaved source/probe lanes normally require
 // one page-table lookup per row.
@@ -500,6 +556,42 @@ func (s *groupedSelfMendingCountMinSketch) InsertedElements(
 
 func (s *groupedSelfMendingCountMinSketch) TotalInsertedElements() uint64 {
 	return s.totalInsertedElements
+}
+
+// ScaledAvg returns the average unseen error across grouped sub-sketches,
+// weighting each sub-sketch by the number of elements inserted into it.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvg() float64 {
+	var weightedSum float64
+	var totalMass uint64
+
+	for i := 0; i < s.numSubSketches; i++ {
+		mass := s.insertedElements[i]
+		weightedSum += s.AvgUnseenError(i) * float64(mass)
+		totalMass += mass
+	}
+
+	if totalMass == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalMass)
+}
+
+// ScaledAvgRelative returns the average relative unseen error across grouped
+// sub-sketches, weighting each sub-sketch by its insertion count.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvgRelative() float64 {
+	var weightedSum float64
+	var totalMass uint64
+
+	for i := 0; i < s.numSubSketches; i++ {
+		mass := s.insertedElements[i]
+		weightedSum += s.AvgRelativeUnseenError(i) * float64(mass)
+		totalMass += mass
+	}
+
+	if totalMass == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalMass)
 }
 
 func (s *groupedSelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {

@@ -354,16 +354,23 @@ func TestGroupedSelfMendingScaledAvg(t *testing.T) {
 	if got := sketch.ScaledAvgRelative(); got != 0 {
 		t.Fatalf("empty ScaledAvgRelative() = %v, want 0", got)
 	}
+	if got := sketch.ScaledAvgEWMA(); got != 0 {
+		t.Fatalf("empty ScaledAvgEWMA() = %v, want 0", got)
+	}
 
 	sketch.insertedElements = []uint64{2, 3}
 	sketch.unseenSum = []float64{0, 6}
 	sketch.unseenSamples = []uint64{3, 2}
 	sketch.relativeUnseenSum = []float64{0, 1}
+	sketch.ewmaUnseenAvg = []float64{0, 4}
 	if got, want := sketch.ScaledAvg(), 1.8; got != want {
 		t.Errorf("ScaledAvg() = %v, want %v", got, want)
 	}
 	if got, want := sketch.ScaledAvgRelative(), 0.3; math.Abs(got-want) > 1e-12 {
 		t.Errorf("ScaledAvgRelative() = %v, want %v", got, want)
+	}
+	if got, want := sketch.ScaledAvgEWMA(), 2.4; math.Abs(got-want) > 1e-12 {
+		t.Errorf("ScaledAvgEWMA() = %v, want %v", got, want)
 	}
 }
 

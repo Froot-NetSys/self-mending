@@ -415,7 +415,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	reportSelfMeasurement(
 		t, "regular",
 		sm.WeightedAvgUnseenError(),
-		sm.ScaledAvgRelative(),
+		sm.WeightedAvgRelativeUnseenError(),
 		sm.TotalEWMAUnseenError(),
 		sm.WeightedAvgEWMAUnseenError(),
 		regularSamples,
@@ -451,7 +451,7 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	reportSelfMeasurement(
 		t, "hashed-interleaved",
 		hashedInterleaved.WeightedAvgUnseenError(),
-		hashedInterleaved.ScaledAvgRelative(),
+		hashedInterleaved.WeightedAvgRelativeUnseenError(),
 		hashedInterleaved.TotalEWMAUnseenError(),
 		hashedInterleaved.WeightedAvgEWMAUnseenError(),
 		hashedInterleavedSamples,

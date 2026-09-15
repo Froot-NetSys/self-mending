@@ -222,19 +222,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	}
 	defer sm.FreeCountSketch()
 
-	/*paired, err := NewPairedSelfMendingCountMinSketch(
-		sketch.rows,
-		sketch.columns,
-		sketch.subSketches,
-		sketch.hashSeed,
-		sketch.splitSeed,
-		sketch.minColumns*sketch.subSketches,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer paired.FreeCountSketch()*/
-
 	cyclicInterleaved, err := NewCyclicInterleavedSelfMendingCountMinSketch(
 		sketch.rows,
 		sketch.columns,
@@ -298,7 +285,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	}
 	truth := make(map[string]uint64)
 	regularActual := newActualErrorMeasurement(sketch.subSketches)
-	//pairedActual := newActualErrorMeasurement(sketch.subSketches)
 	cyclicInterleavedActual := newActualErrorMeasurement(sketch.subSketches)
 	roundRobinInterleavedActual := newActualErrorMeasurement(sketch.subSketches)
 	hashedInterleavedActual := newActualErrorMeasurement(sketch.subSketches)
@@ -318,12 +304,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 			t, "regular", sm.EstimateString, key, truth[key],
 			uint64(i+1), sm.splitIndex(key),
 		)
-
-		/*paired.SelfMendingCMProcessing(key, 1)
-		pairedActual.observe(
-			t, "paired", paired.EstimateString, key, truth[key],
-			uint64(i+1), paired.splitIndex(key),
-		)*/
 
 		cyclicInterleaved.SelfMendingCMProcessing(key, 1)
 		cyclicInterleavedActual.observe(
@@ -359,7 +339,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	// Accuracy over all observed keys, then over heavy hitters only.
 	for _, minCount := range []uint64{0, 100} {
 		smRep := evalMapError(t, sm.EstimateString, truth, minCount)
-		//pairedRep := evalMapError(t, paired.EstimateString, truth, minCount)
 		cyclicInterleavedRep := evalMapError(t, cyclicInterleaved.EstimateString, truth, minCount)
 		roundRobinInterleavedRep := evalMapError(t, roundRobinInterleaved.EstimateString, truth, minCount)
 		hashedInterleavedRep := evalMapError(t, hashedInterleaved.EstimateString, truth, minCount)
@@ -371,7 +350,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		}
 		t.Logf("[%s]", label)
 		accuracyReport(t, "regular", smRep)
-		//accuracyReport(t, "paired", pairedRep)
 		accuracyReport(t, "cyclic-interleaved", cyclicInterleavedRep)
 		accuracyReport(t, "round-robin-interleaved", roundRobinInterleavedRep)
 		accuracyReport(t, "hashed-interleaved", hashedInterleavedRep)
@@ -381,34 +359,32 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 	// Compare every sketch's self-measurements with its own actual collision-error
 	// sequence over the same arrivals.
 
-	var regularSamples, pairedSamples, cyclicInterleavedSamples uint64
+	var regularSamples, cyclicInterleavedSamples uint64
 	var roundRobinInterleavedSamples, hashedInterleavedSamples uint64
 	for j := 0; j < sketch.subSketches; j++ {
 		regularSamples += sm.UnseenSamples(j)
-		//pairedSamples += paired.UnseenSamples(j)
 		cyclicInterleavedSamples += cyclicInterleaved.UnseenSamples(j)
 		roundRobinInterleavedSamples += roundRobinInterleaved.UnseenSamples(j)
 		hashedInterleavedSamples += hashedInterleaved.UnseenSamples(j)
 	}
 	expectedSamples := uint64(workload.n)
 	if regularSamples != expectedSamples ||
-		pairedSamples != expectedSamples ||
 		cyclicInterleavedSamples != expectedSamples ||
 		roundRobinInterleavedSamples != expectedSamples ||
 		hashedInterleavedSamples != expectedSamples ||
 		randomProbe.UnseenSamples() != expectedSamples {
 		t.Errorf(
-			"unseen sample counts: regular=%d paired=%d cyclic-interleaved=%d round-robin-interleaved=%d hashed-interleaved=%d random=%d, want %d",
-			regularSamples, pairedSamples, cyclicInterleavedSamples,
+			"unseen sample counts: regular=%d cyclic-interleaved=%d round-robin-interleaved=%d hashed-interleaved=%d random=%d, want %d",
+			regularSamples, cyclicInterleavedSamples,
 			roundRobinInterleavedSamples, hashedInterleavedSamples,
 			randomProbe.UnseenSamples(), expectedSamples,
 		)
 	}
-	/*checkActualSampleCounts(
+	checkActualSampleCounts(
 		t, expectedSamples,
-		regularActual, pairedActual, cyclicInterleavedActual,
+		regularActual, cyclicInterleavedActual,
 		roundRobinInterleavedActual, hashedInterleavedActual, randomProbeActual,
-	)*/
+	)
 	reportSelfMeasurement(
 		t, "regular",
 		sm.WeightedAvgUnseenError(),
@@ -418,15 +394,6 @@ func TestSelfMendingZipfAccuracy(t *testing.T) {
 		regularSamples,
 		regularActual,
 	)
-	/*reportSelfMeasurement(
-		t, "paired",
-		paired.WeightedAvgUnseenError(),
-		paired.WeightedAvgRelativeUnseenError(),
-		paired.TotalEWMAUnseenError(),
-		paired.WeightedAvgEWMAUnseenError(),
-		pairedSamples,
-		pairedActual,
-	)*/
 	reportSelfMeasurement(
 		t, "cyclic-interleaved",
 		cyclicInterleaved.WeightedAvgUnseenError(),

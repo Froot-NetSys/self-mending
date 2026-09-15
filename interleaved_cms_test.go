@@ -80,6 +80,61 @@ func TestFusedHashPathsMatchPositionPaths(t *testing.T) {
 	}
 }
 
+func TestSamePageDiversifiedProbeCyclesWithoutChangingPages(t *testing.T) {
+	const (
+		columns      = 64
+		lanes        = 4
+		updateLane   = 3
+		estimateLane = 1
+	)
+	sketch, err := newInterleavedCountMinSketch(
+		1, columns, lanes, testSeed, columns,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.release()
+
+	hash := sketch.baseHash("repeated-heavy-key")
+	var positions [CM_ROW_NO]int
+	sketch.positionFromBase(hash, positions[:1])
+	updateLogicalIndex := positions[0]
+	pageIndex := (updateLogicalIndex * lanes) >> pageShift
+	firstLogicalIndex := (pageIndex << pageShift) / lanes
+	lastLogicalIndex := ((pageIndex + 1) << pageShift) / lanes
+	if lastLogicalIndex > columns {
+		lastLogicalIndex = columns
+	}
+
+	page := sketch.pages[pageIndex]
+	for logicalIndex := firstLogicalIndex; logicalIndex < lastLogicalIndex; logicalIndex++ {
+		value := float64(logicalIndex + 1)
+		if logicalIndex == updateLogicalIndex {
+			value = 10_000
+		}
+		physicalIndex := logicalIndex*lanes + estimateLane
+		page[physicalIndex&pageMask] = value
+	}
+
+	alternativeCount := lastLogicalIndex - firstLogicalIndex - 1
+	seen := make(map[float64]bool, alternativeCount)
+	for ordinal := 0; ordinal < alternativeCount; ordinal++ {
+		got := sketch.updateAndEstimateWithinPageFromHash(
+			hash, updateLane, estimateLane, uint64(ordinal), 1,
+		)
+		if got == 10_000 {
+			t.Fatal("diversified probe reused the source logical column")
+		}
+		seen[got] = true
+	}
+	if len(seen) != alternativeCount {
+		t.Fatalf("distinct same-page probes = %d, want %d", len(seen), alternativeCount)
+	}
+	if got := sketch.estimateAtPositions(positions[:1], updateLane); got != float64(alternativeCount) {
+		t.Fatalf("updated source value = %v, want %d", got, alternativeCount)
+	}
+}
+
 func TestFusedHashPathRejectsPageStraddlingGroups(t *testing.T) {
 	sketch, err := newInterleavedCountMinSketch(1, 43, 3, testSeed, 43)
 	if err != nil {
@@ -145,6 +200,30 @@ func TestInterleavedUpdateAndEstimateAcrossPageBoundary(t *testing.T) {
 	}
 	if got := sketch.estimateAtPositions(positions, 2); got != 1 {
 		t.Fatalf("cross-page updated lane = %v, want 1", got)
+	}
+}
+
+func TestInterleavedUpdateAndEstimateAllOther(t *testing.T) {
+	sketch, err := newInterleavedCountMinSketch(2, 43, 3, testSeed, 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.release()
+
+	hash := sketch.baseHash("all-probe")
+	var positions [CM_ROW_NO]int
+	sketch.positionFromBase(hash, positions[:2])
+	sketch.cmProcessingAtPositions(positions[:2], 1, 3)
+	sketch.cmProcessingAtPositions(positions[:2], 2, 7)
+
+	estimates := make([]float64, 3)
+	sketch.updateAndEstimateAllOtherFromHash(hash, 0, 2, estimates)
+
+	if got := sketch.estimateFromHash(hash, 0); got != 2 {
+		t.Errorf("updated lane estimate = %v, want 2", got)
+	}
+	if estimates[1] != 3 || estimates[2] != 7 {
+		t.Errorf("other-lane estimates = %v, want [0 3 7]", estimates)
 	}
 }
 

@@ -266,6 +266,111 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 	)
 
 	b.Run(
+		distribution+"/adaptive-cyclic-interleaved/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
+		distribution+"/mass-deficit-interleaved/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewMassDeficitInterleavedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
+		distribution+"/all-probe-interleaved/"+subSketchName,
+		func(b *testing.B) {
+			sketch, err :=
+				sm.NewAllProbeInterleavedSelfMendingCountMinSketch(
+					benchmarkRows,
+					benchmarkColumns,
+					benchmarkSubSketches,
+					hashSeed,
+					splitSeed,
+					globalMin*benchmarkSubSketches,
+				)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() {
+				_ = sketch.FreeCountSketch()
+			})
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := 0; i < b.N; i++ {
+				sketch.SelfMendingCMProcessing(
+					stream[i&mask],
+					1,
+				)
+			}
+
+			b.StopTimer()
+			unseenErrorSink =
+				sketch.WeightedAvgUnseenError()
+		},
+	)
+
+	b.Run(
 		distribution+"/random-probe",
 		func(b *testing.B) {
 			sketch, err :=

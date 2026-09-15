@@ -426,3 +426,246 @@ func TestHashedInterleavedUsesInsertionCountForProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestAdaptiveCyclicRedirectsOnlyOversampledCyclicTarget(t *testing.T) {
+	const subSketches = 4
+	sketch, err := NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch(
+		1, subSketches, subSketches, testSeed, 31337, subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	const source = 0
+	cyclicTarget := (source + 1) % subSketches
+	for index := range sketch.unseenSamples {
+		sketch.unseenSamples[index] = 100
+	}
+	sketch.totalUnseenSamples = 400
+
+	if got := sketch.probeIndex(source); got != cyclicTarget {
+		t.Fatalf("balanced probe = %d, want cyclic target %d", got, cyclicTarget)
+	}
+
+	sketch.unseenSamples[cyclicTarget] = 1_000
+	sketch.totalUnseenSamples = 1_300
+	sketch.insertedElements[source] = adaptiveCyclicCorrectionMask
+	redirected := sketch.probeIndex(source)
+	if redirected == source {
+		t.Fatal("adaptive cyclic probed the source lane")
+	}
+	if redirected == cyclicTarget {
+		t.Fatal("adaptive cyclic did not redirect an oversampled cyclic target")
+	}
+	if sketch.probeMode != probeAdaptiveCyclic {
+		t.Fatal("adaptive-cyclic constructor selected the wrong probe mode")
+	}
+}
+
+func TestMassDeficitInterleavedRepaysMostUnderProbedLane(t *testing.T) {
+	const subSketches = 4
+	sketch, err := NewMassDeficitInterleavedSelfMendingCountMinSketch(
+		1, subSketches, subSketches, testSeed, 31337, subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	keys := keysForGroupedSplits(t, sketch.groupedSelfMendingCountMinSketch)
+	assertDebtInvariant := func() {
+		t.Helper()
+		var totalDebt int64
+		for index := 0; index < subSketches; index++ {
+			want := int64(sketch.InsertedElements(index)) -
+				int64(sketch.UnseenSamples(index))
+			if got := sketch.probeDebt[index]; got != want {
+				t.Fatalf("probeDebt[%d] = %d, want arrivals-probes = %d", index, got, want)
+			}
+			totalDebt += sketch.probeDebt[index]
+		}
+		if totalDebt != 0 {
+			t.Fatalf("total probe debt = %d, want 0", totalDebt)
+		}
+	}
+
+	// Lane 0 cannot repay its own debt while it is the source, so repeated
+	// source-0 insertions make it the most under-probed lane.
+	for insertion := 0; insertion < 6; insertion++ {
+		sketch.SelfMendingCMProcessing(keys[0], 1)
+		assertDebtInvariant()
+	}
+
+	before := sketch.UnseenSamples(0)
+	sketch.SelfMendingCMProcessing(keys[1], 1)
+	assertDebtInvariant()
+	if got := sketch.UnseenSamples(0); got != before+1 {
+		t.Fatalf("lane 0 samples after an eligible probe = %d, want %d", got, before+1)
+	}
+	if sketch.probeMode != probeMassDeficit {
+		t.Fatal("mass-deficit constructor selected the wrong probe mode")
+	}
+}
+
+func TestMassDeficitInterleavedNeverProbesSourceLane(t *testing.T) {
+	const subSketches = 4
+	sketch, err := NewMassDeficitInterleavedSelfMendingCountMinSketch(
+		1, subSketches, subSketches, testSeed, 31337, subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	keys := keysForGroupedSplits(t, sketch.groupedSelfMendingCountMinSketch)
+	for insertion := 0; insertion < 64; insertion++ {
+		source := insertion % subSketches
+		before := append([]uint64(nil), sketch.unseenSamples...)
+		sketch.SelfMendingCMProcessing(keys[source], 1)
+
+		selected := -1
+		for index := 0; index < subSketches; index++ {
+			if sketch.unseenSamples[index] != before[index] {
+				if selected != -1 {
+					t.Fatalf("insertion %d updated more than one probe lane", insertion)
+				}
+				selected = index
+			}
+		}
+		if selected == -1 {
+			t.Fatalf("insertion %d did not update a probe lane", insertion)
+		}
+		if selected == source {
+			t.Fatalf("insertion %d probed its source lane %d", insertion, source)
+		}
+	}
+}
+
+func TestInterleavedStrategiesInsertWithOddSubSketchCounts(t *testing.T) {
+	for _, subSketches := range []int{3, 5} {
+		t.Run(strconv.Itoa(subSketches), func(t *testing.T) {
+			totalColumns := subSketches * 43
+			constructors := []struct {
+				name string
+				mode probeMode
+			}{
+				{"cyclic", probeCyclicNext},
+				{"adaptive-cyclic", probeAdaptiveCyclic},
+				{"round-robin", probeRoundRobin},
+				{"hashed", probeHashedInsertionCount},
+				{"mass-deficit", probeMassDeficit},
+				{"all-probe", probeAllOthers},
+			}
+
+			for _, constructor := range constructors {
+				t.Run(constructor.name, func(t *testing.T) {
+					sketch, err := newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
+						rows: 1, totalColumns: totalColumns,
+						numSubSketches: subSketches, lanesPerGroup: subSketches,
+						probeMode: constructor.mode, seed: testSeed, splitSeed: 31337,
+						globalMinCMSColumn: totalColumns,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer sketch.FreeCountSketch()
+
+					boundaryColumn := pageSizeFloats / subSketches
+					var key string
+					for candidate := 0; key == ""; candidate++ {
+						candidateKey := strconv.Itoa(candidate)
+						hash := sketch.groups[0].baseHash(candidateKey)
+						var positions [CM_ROW_NO]int
+						sketch.groups[0].positionFromBase(hash, positions[:1])
+						if positions[0] == boundaryColumn {
+							key = candidateKey
+						}
+					}
+
+					sketch.SelfMendingCMProcessing(key, 1)
+					if got := sketch.EstimateString(key); got != 1 {
+						t.Errorf("estimate = %v, want 1", got)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAllProbeInterleavedProbesEveryOtherSubSketch(t *testing.T) {
+	const subSketches = 5
+	sketch, err := NewAllProbeInterleavedSelfMendingCountMinSketch(
+		2, subSketches*43, subSketches, testSeed, 31337, subSketches*43,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sketch.FreeCountSketch()
+
+	key := "all-probe"
+	source := sketch.splitIndex(key)
+	sketch.SelfMendingCMProcessing(key, 1)
+
+	if got := sketch.EstimateString(key); got != 1 {
+		t.Fatalf("estimate = %v, want 1", got)
+	}
+	if got := sketch.TotalInsertedElements(); got != 1 {
+		t.Fatalf("inserted elements = %d, want 1", got)
+	}
+	for i := 0; i < subSketches; i++ {
+		wantSamples := uint64(1)
+		if i == source {
+			wantSamples = 0
+		}
+		if got := sketch.UnseenSamples(i); got != wantSamples {
+			t.Errorf("sub-sketch %d samples = %d, want %d", i, got, wantSamples)
+		}
+	}
+	if got := sketch.totalUnseenSamples; got != subSketches-1 {
+		t.Errorf("total unseen samples = %d, want %d", got, subSketches-1)
+	}
+}
+
+func TestCyclicInterleavedMatchesRegularWithOddSubSketchCounts(t *testing.T) {
+	for _, subSketches := range []int{3, 5} {
+		t.Run(strconv.Itoa(subSketches), func(t *testing.T) {
+			totalColumns := subSketches * 43
+			regular, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+				2, totalColumns, subSketches, testSeed, 31337, totalColumns,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer regular.FreeCountSketch()
+
+			cyclic, err := NewCyclicInterleavedSelfMendingCountMinSketch(
+				2, totalColumns, subSketches, testSeed, 31337, totalColumns,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cyclic.FreeCountSketch()
+
+			for insertion := 0; insertion < 1_000; insertion++ {
+				key := strconv.Itoa((insertion * 37) % 251)
+				regular.SelfMendingCMProcessing(key, 1)
+				cyclic.SelfMendingCMProcessing(key, 1)
+			}
+
+			for keyIndex := 0; keyIndex < 251; keyIndex++ {
+				key := strconv.Itoa(keyIndex)
+				if got, want := cyclic.EstimateString(key), regular.EstimateString(key); got != want {
+					t.Fatalf("estimate(%q) = %v, want regular %v", key, got, want)
+				}
+			}
+			for i := 0; i < subSketches; i++ {
+				if cyclic.unseenSum[i] != regular.unseenSum[i] ||
+					cyclic.unseenSamples[i] != regular.unseenSamples[i] ||
+					cyclic.ewmaUnseenAvg[i] != regular.EWMAUnseenAvg[i] {
+					t.Fatalf("unseen-error state differs at sub-sketch %d", i)
+				}
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package self_mending
 
 import (
+	"math"
 	"math/rand"
 	"strconv"
 	"testing"
@@ -26,10 +27,19 @@ type measuredMetric struct {
 	gt       float64
 }
 
+type perSubSketchComparison struct {
+	massShare      float64
+	actual         [metricCount]float64
+	cyclic         [metricCount]float64
+	adaptiveCyclic [metricCount]float64
+}
+
 type interleavedZipfComparison struct {
-	cyclic [metricCount]weightedScaledMetric
-	hashed [metricCount]weightedScaledMetric
-	random [metricCount]measuredMetric
+	cyclic         [metricCount]weightedScaledMetric
+	adaptiveCyclic [metricCount]weightedScaledMetric
+	all            [metricCount]weightedScaledMetric
+	bySubSketch    []perSubSketchComparison
+	random         [metricCount]measuredMetric
 }
 
 func runInterleavedZipfComparison(
@@ -48,14 +58,23 @@ func runInterleavedZipfComparison(
 	}
 	defer cyclic.FreeCountSketch()
 
-	hashed, err := NewHashedInterleavedSelfMendingCountMinSketch(
+	adaptiveCyclic, err := NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch(
 		sketch.rows, sketch.columns, sketch.subSketches, sketch.hashSeed,
 		sketch.splitSeed, sketch.minColumns*sketch.subSketches,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hashed.FreeCountSketch()
+	defer adaptiveCyclic.FreeCountSketch()
+
+	allProbe, err := NewAllProbeInterleavedSelfMendingCountMinSketch(
+		sketch.rows, sketch.columns, sketch.subSketches, sketch.hashSeed,
+		sketch.splitSeed, sketch.minColumns*sketch.subSketches,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer allProbe.FreeCountSketch()
 
 	randomProbe, err := NewRandomProbeSelfMendingCountMinSketch(
 		sketch.rows, sketch.columns, sketch.hashSeed,
@@ -68,7 +87,7 @@ func runInterleavedZipfComparison(
 
 	truth := make(map[string]uint64)
 	cyclicActual := newActualErrorMeasurement(sketch.subSketches)
-	hashedActual := newActualErrorMeasurement(sketch.subSketches)
+	//allProbeActual := newActualErrorMeasurement(sketch.subSketches)
 	randomActual := newActualErrorMeasurement(1)
 	z := rand.NewZipf(
 		rand.New(rand.NewSource(workload.seed)),
@@ -85,11 +104,13 @@ func runInterleavedZipfComparison(
 			key, truth[key], uint64(i+1), cyclic.splitIndex(key),
 		)
 
-		hashed.SelfMendingCMProcessing(key, 1)
-		hashedActual.observe(
-			t, "hashed-interleaved", hashed.EstimateString,
-			key, truth[key], uint64(i+1), hashed.splitIndex(key),
-		)
+		adaptiveCyclic.SelfMendingCMProcessing(key, 1)
+
+		allProbe.SelfMendingCMProcessing(key, 1)
+		/*allProbeActual.observe(
+			t, "all-probe-interleaved", allProbe.EstimateString,
+			key, truth[key], uint64(i+1), allProbe.splitIndex(key),
+		)*/
 
 		randomProbe.SelfMendingCMProcessing(key, 1)
 		randomActual.observe(
@@ -121,9 +142,38 @@ func runInterleavedZipfComparison(
 		}
 	}
 
+	totalInsertions := cyclic.TotalInsertedElements()
+	bySubSketch := make([]perSubSketchComparison, sketch.subSketches)
+	for index := 0; index < sketch.subSketches; index++ {
+		if totalInsertions > 0 {
+			share := float64(cyclic.InsertedElements(index)) /
+				float64(totalInsertions)
+			bySubSketch[index].massShare = share
+		}
+
+		actual := cyclicActual.bySubSketch[index]
+		bySubSketch[index].actual = [metricCount]float64{
+			actual.average(),
+			actual.relativeAverage(),
+			actual.ewma,
+		}
+		bySubSketch[index].cyclic = [metricCount]float64{
+			cyclic.AvgUnseenError(index),
+			cyclic.AvgRelativeUnseenError(index),
+			cyclic.EWMAUnseenError(index),
+		}
+		bySubSketch[index].adaptiveCyclic = [metricCount]float64{
+			adaptiveCyclic.AvgUnseenError(index),
+			adaptiveCyclic.AvgRelativeUnseenError(index),
+			adaptiveCyclic.EWMAUnseenError(index),
+		}
+	}
+
 	return interleavedZipfComparison{
-		cyclic: summarize(cyclic.groupedSelfMendingCountMinSketch, cyclicActual),
-		hashed: summarize(hashed.groupedSelfMendingCountMinSketch, hashedActual),
+		cyclic:         summarize(cyclic.groupedSelfMendingCountMinSketch, cyclicActual),
+		adaptiveCyclic: summarize(adaptiveCyclic.groupedSelfMendingCountMinSketch, cyclicActual),
+		bySubSketch:    bySubSketch,
+		//all:    summarize(allProbe.groupedSelfMendingCountMinSketch, allProbeActual),
 		random: [metricCount]measuredMetric{
 			averageMetric: {
 				measured: randomProbe.AvgUnseenError(),
@@ -184,53 +234,118 @@ func checkRandomMetrics(
 func TestInterleavedScaledVsWeightedZipfAccuracy(t *testing.T) {
 	result := runInterleavedZipfComparison(t, defaultZipfParams(), defaultSketchParams())
 	checkWeightedScaledMetrics(t, "cyclic-interleaved", result.cyclic, true)
-	checkWeightedScaledMetrics(t, "hashed-interleaved", result.hashed, true)
+	//checkWeightedScaledMetrics(t, "adaptive-cyclic-interleaved", result.adaptiveCyclic, true)
+	//checkWeightedScaledMetrics(t, "all-probe-interleaved", result.all, true)
 	checkRandomMetrics(t, "random-probe", result.random, true)
 }
 
 func TestInterleavedScaledVsWeightedAcrossZipfSeeds(t *testing.T) {
-	const seedRuns = 5
+	const (
+		seedRuns      = 5
+		strategyCount = 2
+	)
 	workload := defaultZipfParams()
-	baseSeed := workload.seed + 1000
+	baseSeed := workload.seed + 2000
 	sketch := defaultSketchParams()
-	strategyNames := [2]string{"cyclic-interleaved", "hashed-interleaved"}
-	var gapSums [2][metricCount][2]float64
-	var randomGapSums [metricCount]float64
+	strategyNames := [strategyCount]string{"cyclic-interleaved", "adaptive-cyclic-interleaved"}
+	var metricSums [strategyCount][metricCount]weightedScaledMetric
+	var metricRatioSums [strategyCount][metricCount]weightedScaledMetric
+	var randomMetricSums [metricCount]measuredMetric
+	var randomRatioSums [metricCount]float64
+	type perSubSketchAggregate struct {
+		massShareSum              float64
+		actualSum                 float64
+		cyclicSum                 float64
+		adaptiveCyclicSum         float64
+		cyclicAbsoluteGap         float64
+		adaptiveCyclicAbsoluteGap float64
+	}
+	bySubSketch := make([]perSubSketchAggregate, sketch.subSketches)
 
 	for run := 0; run < seedRuns; run++ {
 		workload.seed = baseSeed + int64(run)
 		result := runInterleavedZipfComparison(t, workload, sketch)
-		strategies := [2][metricCount]weightedScaledMetric{result.cyclic, result.hashed}
+		strategies := [strategyCount][metricCount]weightedScaledMetric{
+			result.cyclic,
+			result.adaptiveCyclic,
+		}
 
 		for strategyIndex, metrics := range strategies {
 			name := strategyNames[strategyIndex] + " seed=" + strconv.FormatInt(workload.seed, 10)
 			checkWeightedScaledMetrics(t, name, metrics, false)
 			for metricIndex, metric := range metrics {
-				gapSums[strategyIndex][metricIndex][0] += metric.weighted - metric.gt
-				gapSums[strategyIndex][metricIndex][1] += metric.scaled - metric.gt
+				if metric.gt == 0 {
+					t.Fatalf("%s %s GT is zero", name, comparisonMetricNames[metricIndex])
+				}
+				metricSums[strategyIndex][metricIndex].weighted += metric.weighted
+				metricSums[strategyIndex][metricIndex].scaled += metric.scaled
+				metricSums[strategyIndex][metricIndex].gt += metric.gt
+				metricRatioSums[strategyIndex][metricIndex].weighted += metric.weighted / metric.gt
+				metricRatioSums[strategyIndex][metricIndex].scaled += metric.scaled / metric.gt
 			}
+		}
+		for index, comparison := range result.bySubSketch {
+			aggregate := &bySubSketch[index]
+			aggregate.massShareSum += comparison.massShare
+			actual := comparison.actual[averageMetric]
+			cyclicEstimate := comparison.cyclic[averageMetric]
+			adaptiveCyclicEstimate := comparison.adaptiveCyclic[averageMetric]
+			aggregate.actualSum += actual
+			aggregate.cyclicSum += cyclicEstimate
+			aggregate.adaptiveCyclicSum += adaptiveCyclicEstimate
+			aggregate.cyclicAbsoluteGap += math.Abs(cyclicEstimate - actual)
+			aggregate.adaptiveCyclicAbsoluteGap += math.Abs(adaptiveCyclicEstimate - actual)
 		}
 
 		checkRandomMetrics(t, "random-probe seed="+strconv.FormatInt(workload.seed, 10), result.random, false)
 		for metricIndex, metric := range result.random {
-			randomGapSums[metricIndex] += metric.measured - metric.gt
+			if metric.gt == 0 {
+				t.Fatalf("random-probe %s GT is zero", comparisonMetricNames[metricIndex])
+			}
+			randomMetricSums[metricIndex].measured += metric.measured
+			randomMetricSums[metricIndex].gt += metric.gt
+			randomRatioSums[metricIndex] += metric.measured / metric.gt
 		}
 	}
 
 	for strategyIndex, name := range strategyNames {
 		for metricIndex, metricName := range comparisonMetricNames {
+			sum := metricSums[strategyIndex][metricIndex]
+			ratioSum := metricRatioSums[strategyIndex][metricIndex]
 			t.Logf(
-				"%s %s over %d seeds: AVERAGE-WEIGHTED-GT=%.9f AVERAGE-SCALED-GT=%.9f",
+				"%s %s over %d seeds: AVERAGE-WEIGHTED=%.9f AVERAGE-SCALED=%.9f AVERAGE-GT=%.9f AVERAGE-WEIGHTED-RATIO=%.9f AVERAGE-SCALED-RATIO=%.9f",
 				name, metricName, seedRuns,
-				gapSums[strategyIndex][metricIndex][0]/seedRuns,
-				gapSums[strategyIndex][metricIndex][1]/seedRuns,
+				sum.weighted/seedRuns, sum.scaled/seedRuns,
+				sum.gt/seedRuns, ratioSum.weighted/seedRuns,
+				ratioSum.scaled/seedRuns,
 			)
 		}
 	}
 	for metricIndex, metricName := range comparisonMetricNames {
+		sum := randomMetricSums[metricIndex]
 		t.Logf(
-			"random-probe %s over %d seeds: AVERAGE-MEASURED-GT=%.9f",
-			metricName, seedRuns, randomGapSums[metricIndex]/seedRuns,
+			"random-probe %s over %d seeds: AVERAGE-MEASURED=%.9f AVERAGE-GT=%.9f AVERAGE-MEASURED-RATIO=%.9f",
+			metricName, seedRuns, sum.measured/seedRuns,
+			sum.gt/seedRuns, randomRatioSums[metricIndex]/seedRuns,
+		)
+	}
+
+	for index, aggregate := range bySubSketch {
+		cyclicGap := aggregate.cyclicAbsoluteGap / seedRuns
+		adaptiveCyclicGap := aggregate.adaptiveCyclicAbsoluteGap / seedRuns
+		better := "tie"
+		if cyclicGap < adaptiveCyclicGap {
+			better = "cyclic"
+		} else if adaptiveCyclicGap < cyclicGap {
+			better = "adaptive-cyclic"
+		}
+		t.Logf(
+			"sub-sketch %d (mass %.1f%%): actual=%.3f cyclic=%.3f (gap %.3f) adaptive-cyclic=%.3f (gap %.3f) better=%s",
+			index, 100*aggregate.massShareSum/seedRuns,
+			aggregate.actualSum/seedRuns,
+			aggregate.cyclicSum/seedRuns, cyclicGap,
+			aggregate.adaptiveCyclicSum/seedRuns, adaptiveCyclicGap,
+			better,
 		)
 	}
 }

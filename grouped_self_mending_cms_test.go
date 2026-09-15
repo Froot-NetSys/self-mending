@@ -480,10 +480,10 @@ func TestMassDeficitInterleavedRepaysMostUnderProbedLane(t *testing.T) {
 		for index := 0; index < subSketches; index++ {
 			want := int64(sketch.InsertedElements(index)) -
 				int64(sketch.UnseenSamples(index))
-			if got := sketch.probeDebt[index]; got != want {
+			if got := sketch.massDeficit.debt[index]; got != want {
 				t.Fatalf("probeDebt[%d] = %d, want arrivals-probes = %d", index, got, want)
 			}
-			totalDebt += sketch.probeDebt[index]
+			totalDebt += sketch.massDeficit.debt[index]
 		}
 		if totalDebt != 0 {
 			t.Fatalf("total probe debt = %d, want 0", totalDebt)

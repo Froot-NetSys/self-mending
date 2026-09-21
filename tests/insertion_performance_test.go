@@ -29,6 +29,79 @@ const (
 
 var unseenErrorSink float64
 
+type insertionBenchmarkSketch struct {
+	insert      func(string, float64)
+	unseenError func() float64
+	close       func() error
+}
+
+type weightedInsertionSketch interface {
+	SelfMendingCMProcessing(string, float64)
+	WeightedAvgUnseenError() float64
+	FreeCountSketch() error
+}
+
+func wrapWeightedSketch[S weightedInsertionSketch](
+	sketch S,
+	err error,
+) (insertionBenchmarkSketch, error) {
+	if err != nil {
+		return insertionBenchmarkSketch{}, err
+	}
+
+	return insertionBenchmarkSketch{
+		insert:      sketch.SelfMendingCMProcessing,
+		unseenError: sketch.WeightedAvgUnseenError,
+		close:       sketch.FreeCountSketch,
+	}, nil
+}
+
+func groupedBenchmarkFactory[S weightedInsertionSketch](
+	constructor func(int, int, int, uint64, uint32, int) (S, error),
+) func() (insertionBenchmarkSketch, error) {
+	return func() (insertionBenchmarkSketch, error) {
+		return wrapWeightedSketch(constructor(
+			benchmarkRows,
+			benchmarkColumns,
+			benchmarkSubSketches,
+			hashSeed,
+			splitSeed,
+			globalMin*benchmarkSubSketches,
+		))
+	}
+}
+
+func regularBenchmarkFactory() (insertionBenchmarkSketch, error) {
+	sketch, err := sm.NewSelfMeasuringCountMinSketchWithSubSketches(
+		benchmarkRows,
+		benchmarkColumns,
+		benchmarkSubSketches,
+		hashSeed,
+		splitSeed,
+		globalMin*benchmarkSubSketches,
+	)
+	return wrapWeightedSketch(&sketch, err)
+}
+
+func randomProbeBenchmarkFactory() (insertionBenchmarkSketch, error) {
+	sketch, err := sm.NewRandomProbeSelfMendingCountMinSketch(
+		benchmarkRows,
+		benchmarkColumns,
+		hashSeed,
+		randomSeed,
+		globalMin,
+	)
+	if err != nil {
+		return insertionBenchmarkSketch{}, err
+	}
+
+	return insertionBenchmarkSketch{
+		insert:      sketch.SelfMendingCMProcessing,
+		unseenError: sketch.AvgUnseenError,
+		close:       sketch.FreeCountSketch,
+	}, nil
+}
+
 func makeBenchmarkStream() []string {
 	keys := make([]string, benchmarkSupport)
 	for i := range keys {
@@ -87,180 +160,82 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 	stream := makeBenchmarkStream()
 	mask := len(stream) - 1
 	distribution := streamName()
-	subSketchName :=
-		"subsketches=" + strconv.Itoa(benchmarkSubSketches)
+	subSketchName := "subsketches=" + strconv.Itoa(benchmarkSubSketches)
 
-	b.Run(
-		distribution+"/regular/"+subSketchName,
-		func(b *testing.B) {
-			sketch, err :=
-				sm.NewSelfMeasuringCountMinSketchWithSubSketches(
-					benchmarkRows,
-					benchmarkColumns,
-					benchmarkSubSketches,
-					hashSeed,
-					splitSeed,
-					globalMin*benchmarkSubSketches,
-				)
+	benchmarkCases := []struct {
+		name      string
+		newSketch func() (insertionBenchmarkSketch, error)
+	}{
+		{
+			name:      distribution + "/regular/" + subSketchName,
+			newSketch: regularBenchmarkFactory,
+		},
+		{
+			name: distribution + "/paired/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewPairedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/cyclic-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewCyclicInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/round-robin-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewRoundRobinInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/hashed-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewHashedInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/adaptive-cyclic-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/mass-deficit-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewMassDeficitInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name: distribution + "/all-probe-interleaved/" + subSketchName,
+			newSketch: groupedBenchmarkFactory(
+				sm.NewAllProbeInterleavedSelfMendingCountMinSketch,
+			),
+		},
+		{
+			name:      distribution + "/random-probe",
+			newSketch: randomProbeBenchmarkFactory,
+		},
+	}
+
+	for _, benchmarkCase := range benchmarkCases {
+		b.Run(benchmarkCase.name, func(b *testing.B) {
+			sketch, err := benchmarkCase.newSketch()
 			if err != nil {
 				b.Fatal(err)
 			}
 			b.Cleanup(func() {
-				_ = sketch.FreeCountSketch()
+				_ = sketch.close()
 			})
 
 			b.ReportAllocs()
 			b.ResetTimer()
-
 			for i := 0; i < b.N; i++ {
-				sketch.SelfMendingCMProcessing(
-					stream[i&mask],
-					1,
-				)
+				sketch.insert(stream[i&mask], 1)
 			}
 
 			b.StopTimer()
-			unseenErrorSink =
-				sketch.WeightedAvgUnseenError()
-		},
-	)
-
-	b.Run(
-		distribution+"/paired/"+subSketchName,
-		func(b *testing.B) {
-			sketch, err :=
-				sm.NewPairedSelfMendingCountMinSketch(
-					benchmarkRows,
-					benchmarkColumns,
-					benchmarkSubSketches,
-					hashSeed,
-					splitSeed,
-					globalMin*benchmarkSubSketches,
-				)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() {
-				_ = sketch.FreeCountSketch()
-			})
-
-			b.ReportAllocs()
-			b.ResetTimer()
-
-			for i := 0; i < b.N; i++ {
-				sketch.SelfMendingCMProcessing(
-					stream[i&mask],
-					1,
-				)
-			}
-
-			b.StopTimer()
-			unseenErrorSink =
-				sketch.WeightedAvgUnseenError()
-		},
-	)
-
-	b.Run(
-		distribution+"/cyclic-interleaved/"+subSketchName,
-		func(b *testing.B) {
-			sketch, err :=
-				sm.NewCyclicInterleavedSelfMendingCountMinSketch(
-					benchmarkRows,
-					benchmarkColumns,
-					benchmarkSubSketches,
-					hashSeed,
-					splitSeed,
-					globalMin*benchmarkSubSketches,
-				)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() {
-				_ = sketch.FreeCountSketch()
-			})
-
-			b.ReportAllocs()
-			b.ResetTimer()
-
-			for i := 0; i < b.N; i++ {
-				sketch.SelfMendingCMProcessing(
-					stream[i&mask],
-					1,
-				)
-			}
-
-			b.StopTimer()
-			unseenErrorSink =
-				sketch.WeightedAvgUnseenError()
-		},
-	)
-
-	b.Run(
-		distribution+"/round-robin-interleaved/"+subSketchName,
-		func(b *testing.B) {
-			sketch, err :=
-				sm.NewRoundRobinInterleavedSelfMendingCountMinSketch(
-					benchmarkRows,
-					benchmarkColumns,
-					benchmarkSubSketches,
-					hashSeed,
-					splitSeed,
-					globalMin*benchmarkSubSketches,
-				)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() {
-				_ = sketch.FreeCountSketch()
-			})
-
-			b.ReportAllocs()
-			b.ResetTimer()
-
-			for i := 0; i < b.N; i++ {
-				sketch.SelfMendingCMProcessing(
-					stream[i&mask],
-					1,
-				)
-			}
-
-			b.StopTimer()
-			unseenErrorSink =
-				sketch.WeightedAvgUnseenError()
-		},
-	)
-
-	b.Run(
-		distribution+"/random-probe",
-		func(b *testing.B) {
-			sketch, err :=
-				sm.NewRandomProbeSelfMendingCountMinSketch(
-					benchmarkRows,
-					benchmarkColumns,
-					hashSeed,
-					randomSeed,
-					globalMin,
-				)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() {
-				_ = sketch.FreeCountSketch()
-			})
-
-			b.ReportAllocs()
-			b.ResetTimer()
-
-			for i := 0; i < b.N; i++ {
-				sketch.SelfMendingCMProcessing(
-					stream[i&mask],
-					1,
-				)
-			}
-
-			b.StopTimer()
-			unseenErrorSink =
-				sketch.AvgUnseenError()
-		},
-	)
+			unseenErrorSink = sketch.unseenError()
+		})
+	}
 }

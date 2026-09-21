@@ -28,6 +28,38 @@ type RoundRobinInterleavedSelfMendingCountMinSketch struct {
 	*groupedSelfMendingCountMinSketch
 }
 
+// HashedInterleavedSelfMendingCountMinSketch stores every logical sub-sketch
+// lane in one interleaved counter group. Its probe lane is selected by hashing
+// the number of elements already inserted into the source sub-sketch.
+type HashedInterleavedSelfMendingCountMinSketch struct {
+	*groupedSelfMendingCountMinSketch
+}
+
+// AdaptiveCyclicInterleavedSelfMendingCountMinSketch normally probes the next
+// cyclic lane. When that lane has received more than its equal share of probe
+// samples, one out of every four eligible probes is redirected to the
+// reverse-cyclic neighbor.
+type AdaptiveCyclicInterleavedSelfMendingCountMinSketch struct {
+	*groupedSelfMendingCountMinSketch
+}
+
+// MassDeficitInterleavedSelfMendingCountMinSketch stores every logical
+// sub-sketch lane in one interleaved counter group. It probes the non-source
+// lane with the largest insertion-count mass that has not yet been repaid by
+// probes. Exact proportional allocation is possible only while no lane owns
+// more than half of the insertions; otherwise its positive debt records the
+// unavoidable shortfall caused by excluding the source lane.
+type MassDeficitInterleavedSelfMendingCountMinSketch struct {
+	*groupedSelfMendingCountMinSketch
+}
+
+// AllProbeInterleavedSelfMendingCountMinSketch stores every logical
+// sub-sketch lane in one interleaved counter group and probes every lane other
+// than the lane receiving the insertion.
+type AllProbeInterleavedSelfMendingCountMinSketch struct {
+	*groupedSelfMendingCountMinSketch
+}
+
 // NewPairedSelfMendingCountMinSketch constructs a self-mending CMS whose
 // sub-sketches are interleaved in two-lane pairs.
 func NewPairedSelfMendingCountMinSketch(
@@ -67,16 +99,10 @@ func NewCyclicInterleavedSelfMendingCountMinSketch(
 	splitSeed uint32,
 	globalMinCMSCol int,
 ) (*CyclicInterleavedSelfMendingCountMinSketch, error) {
-	common, err := newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
-		rows:               row,
-		totalColumns:       col,
-		numSubSketches:     numSubSketches,
-		lanesPerGroup:      numSubSketches,
-		probeMode:          probeCyclicNext,
-		seed:               seed,
-		splitSeed:          splitSeed,
-		globalMinCMSColumn: globalMinCMSCol,
-	})
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeCyclicNext,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -97,16 +123,10 @@ func NewRoundRobinInterleavedSelfMendingCountMinSketch(
 	splitSeed uint32,
 	globalMinCMSCol int,
 ) (*RoundRobinInterleavedSelfMendingCountMinSketch, error) {
-	common, err := newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
-		rows:               row,
-		totalColumns:       col,
-		numSubSketches:     numSubSketches,
-		lanesPerGroup:      numSubSketches,
-		probeMode:          probeRoundRobin,
-		seed:               seed,
-		splitSeed:          splitSeed,
-		globalMinCMSColumn: globalMinCMSCol,
-	})
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeRoundRobin,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -116,8 +136,123 @@ func NewRoundRobinInterleavedSelfMendingCountMinSketch(
 	}, nil
 }
 
-// groupedSelfMendingCountMinSketch is the common engine for the paired,
-// cyclic-interleaved, and round-robin-interleaved public variants.
+// NewHashedInterleavedSelfMendingCountMinSketch constructs a self-mending CMS
+// that selects each probe by hashing the source lane's insertion count.
+func NewHashedInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*HashedInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeHashedInsertionCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &HashedInterleavedSelfMendingCountMinSketch{
+		groupedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+// NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch constructs an
+// interleaved CMS that keeps cyclic probing on the balanced fast path and
+// redirects only the probes whose cyclic target is persistently oversampled.
+func NewAdaptiveCyclicInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*AdaptiveCyclicInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeAdaptiveCyclic,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AdaptiveCyclicInterleavedSelfMendingCountMinSketch{
+		groupedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+// NewMassDeficitInterleavedSelfMendingCountMinSketch constructs a self-mending
+// CMS that deterministically allocates probes in proportion to each
+// sub-sketch's insertion count, subject to excluding the insertion's source.
+func NewMassDeficitInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*MassDeficitInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeMassDeficit,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &MassDeficitInterleavedSelfMendingCountMinSketch{
+		groupedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+// NewAllProbeInterleavedSelfMendingCountMinSketch constructs a self-mending
+// CMS that measures every non-source sub-sketch on each insertion.
+func NewAllProbeInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+) (*AllProbeInterleavedSelfMendingCountMinSketch, error) {
+	common, err := newFullyInterleavedSelfMendingCountMinSketch(
+		row, col, numSubSketches, seed, splitSeed, globalMinCMSCol,
+		probeAllOthers,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AllProbeInterleavedSelfMendingCountMinSketch{
+		groupedSelfMendingCountMinSketch: common,
+	}, nil
+}
+
+func newFullyInterleavedSelfMendingCountMinSketch(
+	row int,
+	col int,
+	numSubSketches int,
+	seed uint64,
+	splitSeed uint32,
+	globalMinCMSCol int,
+	mode probeMode,
+) (*groupedSelfMendingCountMinSketch, error) {
+	return newGroupedSelfMendingCountMinSketch(groupedCMSConfig{
+		rows:               row,
+		totalColumns:       col,
+		numSubSketches:     numSubSketches,
+		lanesPerGroup:      numSubSketches,
+		probeMode:          mode,
+		seed:               seed,
+		splitSeed:          splitSeed,
+		globalMinCMSColumn: globalMinCMSCol,
+	})
+}
+
+// groupedSelfMendingCountMinSketch is the common engine for the public grouped
+// and interleaved probing variants.
 type groupedSelfMendingCountMinSketch struct {
 	rows                int
 	columnsPerSubSketch int
@@ -136,8 +271,20 @@ type groupedSelfMendingCountMinSketch struct {
 	insertedElements  []uint64
 	relativeUnseenSum []float64
 
+	allProbe    *allProbeState
+	massDeficit *massDeficitState
+
 	totalInsertedElements uint64
+	totalUnseenSamples    uint64
 	totalEWMAUnseenAvg    float64
+}
+
+type allProbeState struct {
+	estimates []float64
+}
+
+type massDeficitState struct {
+	debt []int64
 }
 
 type probeMode uint8
@@ -146,6 +293,15 @@ const (
 	probePairedPartner probeMode = iota
 	probeCyclicNext
 	probeRoundRobin
+	probeHashedInsertionCount
+	probeAdaptiveCyclic
+	probeMassDeficit
+	probeAllOthers
+)
+
+const (
+	adaptiveCyclicImbalanceSlack uint64 = 64
+	adaptiveCyclicCorrectionMask uint64 = 3
 )
 
 type groupedCMSConfig struct {
@@ -185,7 +341,7 @@ func newGroupedSelfMendingCountMinSketch(
 			"grouped self-mending CMS: too many sub-sketches",
 		)
 	}
-	if selectedProbeMode > probeRoundRobin {
+	if selectedProbeMode > probeAllOthers {
 		return nil, errors.New(
 			"grouped self-mending CMS: invalid probe mode",
 		)
@@ -198,6 +354,11 @@ func newGroupedSelfMendingCountMinSketch(
 	if lanesPerGroup < 2 || numSubSketches%lanesPerGroup != 0 {
 		return nil, errors.New(
 			"grouped self-mending CMS: lanes per group must divide the number of sub-sketches",
+		)
+	}
+	if selectedProbeMode == probeAllOthers && lanesPerGroup != numSubSketches {
+		return nil, errors.New(
+			"all-probe interleaved CMS: all sub-sketches must share one group",
 		)
 	}
 	if col%numSubSketches != 0 {
@@ -242,7 +403,7 @@ func newGroupedSelfMendingCountMinSketch(
 		groups[groupIndex] = group
 	}
 
-	return &groupedSelfMendingCountMinSketch{
+	result := &groupedSelfMendingCountMinSketch{
 		rows:                groups[0].rowCount(),
 		columnsPerSubSketch: groups[0].columnCount(),
 		numSubSketches:      numSubSketches,
@@ -258,7 +419,18 @@ func newGroupedSelfMendingCountMinSketch(
 		ewmaUnseenAvg:     make([]float64, numSubSketches),
 		insertedElements:  make([]uint64, numSubSketches),
 		relativeUnseenSum: make([]float64, numSubSketches),
-	}, nil
+	}
+	if selectedProbeMode == probeAllOthers {
+		result.allProbe = &allProbeState{
+			estimates: make([]float64, numSubSketches),
+		}
+	}
+	if selectedProbeMode == probeMassDeficit {
+		result.massDeficit = &massDeficitState{
+			debt: make([]int64, numSubSketches),
+		}
+	}
+	return result, nil
 }
 
 func releaseInterleavedGroups(groups []*interleavedCountMinSketch) {
@@ -338,22 +510,100 @@ func (s *groupedSelfMendingCountMinSketch) probeIndex(
 	case probeCyclicNext:
 		return (sketchIndex + 1) % s.numSubSketches
 	case probeRoundRobin:
-		// This is evaluated before insertedElements[sketchIndex] is
-		// incremented. The first insertion therefore probes the immediate
-		// cyclic neighbor, then later insertions visit every other sketch.
-		probeOffset := 1 + int(
-			s.insertedElements[sketchIndex]%
-				uint64(s.numSubSketches-1),
-		)
-		return (sketchIndex + probeOffset) %
-			s.numSubSketches
+		return s.roundRobinProbeIndex(sketchIndex)
+	case probeHashedInsertionCount:
+		return s.hashedProbeIndex(sketchIndex)
+	case probeAdaptiveCyclic:
+		return s.adaptiveCyclicProbeIndex(sketchIndex)
+	case probeMassDeficit:
+		return s.massDeficitProbeIndex(sketchIndex)
+	case probeAllOthers:
+		panic("grouped self-mending CMS: all-probe mode has no single probe index")
 	default:
 		panic("grouped self-mending CMS: invalid probe mode")
 	}
 }
 
+func (s *groupedSelfMendingCountMinSketch) roundRobinProbeIndex(
+	sketchIndex int,
+) int {
+	// This is evaluated before insertedElements[sketchIndex] is incremented.
+	// The first insertion therefore probes the immediate cyclic neighbor, then
+	// later insertions visit every other sketch.
+	probeOffset := 1 + int(
+		s.insertedElements[sketchIndex]%uint64(s.numSubSketches-1),
+	)
+	return (sketchIndex + probeOffset) % s.numSubSketches
+}
+
+func (s *groupedSelfMendingCountMinSketch) hashedProbeIndex(
+	sketchIndex int,
+) int {
+	// Hash the zero-based insertion ordinal directly, without allocating or
+	// converting it to a string. Map into N-1 slots, then skip the source.
+	probe := int(hashInsertionCount(s.insertedElements[sketchIndex]) %
+		uint64(s.numSubSketches-1))
+	if probe >= sketchIndex {
+		probe++
+	}
+	return probe
+}
+
+func (s *groupedSelfMendingCountMinSketch) adaptiveCyclicProbeIndex(
+	sketchIndex int,
+) int {
+	cyclicProbe := (sketchIndex + 1) % s.numSubSketches
+	if s.numSubSketches == 2 ||
+		s.insertedElements[sketchIndex]&adaptiveCyclicCorrectionMask !=
+			adaptiveCyclicCorrectionMask ||
+		s.unseenSamples[cyclicProbe]*uint64(s.numSubSketches) <=
+			s.totalUnseenSamples+
+				adaptiveCyclicImbalanceSlack*uint64(s.numSubSketches) {
+		return cyclicProbe
+	}
+
+	return (sketchIndex + s.numSubSketches - 1) % s.numSubSketches
+}
+
+func (s *groupedSelfMendingCountMinSketch) massDeficitProbeIndex(
+	sketchIndex int,
+) int {
+	// probeDebt[j] is arrivals[j]-probes[j]. Keep it signed so a lane selected
+	// before receiving traffic carries negative (over-probed) credit that later
+	// insertions can repay.
+	debt := s.massDeficit.debt
+	debt[sketchIndex]++
+
+	// Begin the scan at a deterministic, well-mixed offset so equal debts do
+	// not consistently favor the lowest-numbered lane.
+	start := int(hashInsertionCount(s.totalInsertedElements) %
+		uint64(s.numSubSketches))
+	best := -1
+	for offset := 0; offset < s.numSubSketches; offset++ {
+		candidate := (start + offset) % s.numSubSketches
+		if candidate == sketchIndex {
+			continue
+		}
+		if best == -1 || debt[candidate] > debt[best] {
+			best = candidate
+		}
+	}
+
+	debt[best]--
+	return best
+}
+
+// hashInsertionCount is the SplitMix64 finalizer specialized for integer
+// insertion counters. It is fast, deterministic, and allocation-free.
+func hashInsertionCount(count uint64) uint64 {
+	count += 0x9e3779b97f4a7c15
+	count = (count ^ (count >> 30)) * 0xbf58476d1ce4e5b9
+	count = (count ^ (count >> 27)) * 0x94d049bb133111eb
+	return count ^ (count >> 31)
+}
+
 // SelfMendingCMProcessing inserts delta into the selected sub-sketch and probes
-// the neighbor selected by this instance's explicit pairwise or cyclic mode.
+// the neighbor selected by this instance's probe mode.
 //
 // The key is hashed once, and interleaved source/probe lanes normally require
 // one page-table lookup per row.
@@ -363,33 +613,75 @@ func (s *groupedSelfMendingCountMinSketch) SelfMendingCMProcessing(
 ) {
 	hash := s.groups[0].baseHash(key)
 	update := s.locateHash(hash)
-	probe := s.locateSketch(s.probeIndex(update.sketchIndex))
-
-	var unseenError float64
-	if update.groupIndex == probe.groupIndex {
-		unseenError = update.group.updateAndEstimateFromHash(
-			hash,
-			update.lane,
-			probe.lane,
-			delta,
-		)
-	} else {
-		// This is available for future grouped cyclic layouts. The current
-		// constructors use either two-lane pairwise groups or one full cyclic
-		// group, so their update and probe always share a group.
-		var positionBuffer [CM_ROW_NO]int
-		positions := positionBuffer[:s.rows]
-		update.group.positionFromBase(hash, positions)
-		update.group.cmProcessingAtPositions(positions, update.lane, delta)
-		unseenError = probe.group.estimateAtPositions(
-			positions, probe.lane,
-		)
+	if s.probeMode == probeAllOthers {
+		s.processAllProbeInsertion(hash, update, delta)
+		return
 	}
+	probe := s.locateSketch(s.probeIndex(update.sketchIndex))
+	unseenError := s.updateAndEstimateProbe(hash, update, probe, delta)
 
 	s.insertedElements[update.sketchIndex]++
 	s.totalInsertedElements++
 
 	s.recordUnseenError(probe.sketchIndex, unseenError)
+}
+
+func (s *groupedSelfMendingCountMinSketch) processAllProbeInsertion(
+	hash uint64,
+	update subSketchLocation,
+	delta float64,
+) {
+	estimates := s.allProbe.estimates
+	update.group.updateAndEstimateAllOtherFromHash(
+		hash, update.lane, delta, estimates,
+	)
+	s.insertedElements[update.sketchIndex]++
+	s.totalInsertedElements++
+	for probeIndex, unseenError := range estimates {
+		if probeIndex != update.sketchIndex {
+			s.recordUnseenError(probeIndex, unseenError)
+		}
+	}
+}
+
+func (s *groupedSelfMendingCountMinSketch) updateAndEstimateProbe(
+	hash uint64,
+	update subSketchLocation,
+	probe subSketchLocation,
+	delta float64,
+) float64 {
+	if s.probeMode == probeMassDeficit &&
+		update.groupIndex == probe.groupIndex &&
+		update.group.groupsStayWithinPages {
+		return update.group.updateAndEstimateWithinPageFromHash(
+			hash,
+			update.lane,
+			probe.lane,
+			s.unseenSamples[probe.sketchIndex],
+			delta,
+		)
+	}
+	if update.groupIndex == probe.groupIndex &&
+		update.group.groupsStayWithinPages {
+		return update.group.updateAndEstimateFromHash(
+			hash,
+			update.lane,
+			probe.lane,
+			delta,
+		)
+	}
+
+	var positionBuffer [CM_ROW_NO]int
+	positions := positionBuffer[:s.rows]
+	update.group.positionFromBase(hash, positions)
+	if update.groupIndex == probe.groupIndex {
+		return update.group.updateAndEstimateAtPositions(
+			positions, update.lane, probe.lane, delta,
+		)
+	}
+
+	update.group.cmProcessingAtPositions(positions, update.lane, delta)
+	return probe.group.estimateAtPositions(positions, probe.lane)
 }
 
 func (s *groupedSelfMendingCountMinSketch) recordUnseenError(
@@ -398,6 +690,7 @@ func (s *groupedSelfMendingCountMinSketch) recordUnseenError(
 ) {
 	s.unseenSum[probeIndex] += unseenError
 	s.unseenSamples[probeIndex]++
+	s.totalUnseenSamples++
 
 	s.ewmaUnseenAvg[probeIndex] = updateEWMA(
 		s.ewmaUnseenAvg[probeIndex],
@@ -408,7 +701,7 @@ func (s *groupedSelfMendingCountMinSketch) recordUnseenError(
 	s.totalEWMAUnseenAvg = updateEWMA(
 		s.totalEWMAUnseenAvg,
 		unseenError,
-		s.totalInsertedElements,
+		s.totalUnseenSamples,
 	)
 
 	relativeUnseenError := 0.0
@@ -450,7 +743,6 @@ func (s *groupedSelfMendingCountMinSketch) AvgUnseenError(
 		s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
-
 	return s.unseenSum[sketchIndex] /
 		float64(s.unseenSamples[sketchIndex])
 }
@@ -462,7 +754,6 @@ func (s *groupedSelfMendingCountMinSketch) EWMAUnseenError(
 		s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
-
 	return s.ewmaUnseenAvg[sketchIndex]
 }
 
@@ -473,7 +764,6 @@ func (s *groupedSelfMendingCountMinSketch) AvgRelativeUnseenError(
 		s.unseenSamples[sketchIndex] == 0 {
 		return 0
 	}
-
 	return s.relativeUnseenSum[sketchIndex] /
 		float64(s.unseenSamples[sketchIndex])
 }
@@ -502,14 +792,34 @@ func (s *groupedSelfMendingCountMinSketch) TotalInsertedElements() uint64 {
 	return s.totalInsertedElements
 }
 
+// ScaledAvg returns the average unseen error across grouped sub-sketches,
+// weighting each sub-sketch by the number of elements inserted into it.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvg() float64 {
+	return insertionWeightedAverage(s.insertedElements, s.AvgUnseenError)
+}
+
+// ScaledAvgRelative returns the average relative unseen error across grouped
+// sub-sketches, weighting each sub-sketch by its insertion count.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvgRelative() float64 {
+	return insertionWeightedAverage(
+		s.insertedElements,
+		s.AvgRelativeUnseenError,
+	)
+}
+
+// ScaledAvgEWMA returns the EWMA unseen error across grouped sub-sketches,
+// weighting each sub-sketch by its insertion count.
+func (s *groupedSelfMendingCountMinSketch) ScaledAvgEWMA() float64 {
+	return insertionWeightedAverage(s.insertedElements, s.EWMAUnseenError)
+}
+
 func (s *groupedSelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
 	var totalSum float64
 	var totalSamples uint64
 
 	for sketchIndex := 0; sketchIndex < s.numSubSketches; sketchIndex++ {
 		totalSum += s.unseenSum[sketchIndex]
-		totalSamples +=
-			s.unseenSamples[sketchIndex]
+		totalSamples += s.unseenSamples[sketchIndex]
 	}
 
 	if totalSamples == 0 {
@@ -530,9 +840,7 @@ func (s *groupedSelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 
 			continue
 		}
 
-		weightedSum +=
-			s.ewmaUnseenAvg[sketchIndex] *
-				float64(samples)
+		weightedSum += s.ewmaUnseenAvg[sketchIndex] * float64(samples)
 		totalSamples += samples
 	}
 
@@ -548,10 +856,8 @@ func (s *groupedSelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() floa
 	var totalSamples uint64
 
 	for sketchIndex := 0; sketchIndex < s.numSubSketches; sketchIndex++ {
-		totalSum +=
-			s.relativeUnseenSum[sketchIndex]
-		totalSamples +=
-			s.unseenSamples[sketchIndex]
+		totalSum += s.relativeUnseenSum[sketchIndex]
+		totalSamples += s.unseenSamples[sketchIndex]
 	}
 
 	if totalSamples == 0 {
@@ -562,7 +868,7 @@ func (s *groupedSelfMendingCountMinSketch) WeightedAvgRelativeUnseenError() floa
 }
 
 func (s *groupedSelfMendingCountMinSketch) TotalEWMAUnseenError() float64 {
-	if s.totalInsertedElements == 0 {
+	if s.totalUnseenSamples == 0 {
 		return 0
 	}
 
@@ -584,6 +890,8 @@ func (s *groupedSelfMendingCountMinSketch) FreeCountSketch() error {
 	}
 
 	s.groups = nil
+	s.allProbe = nil
+	s.massDeficit = nil
 	return nil
 }
 

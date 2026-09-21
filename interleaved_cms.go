@@ -246,6 +246,139 @@ func (s *interleavedCountMinSketch) updateAndEstimateFromHash(
 	return best
 }
 
+// updateAndEstimateWithinPageFromHash updates the source at the key's real
+// position and estimates the target at a different logical column on the same
+// physical page. Successive target probe ordinals cycle through the available
+// columns, preventing a repeated key from sampling one target counter forever
+// while retaining one page-table lookup per row.
+func (s *interleavedCountMinSketch) updateAndEstimateWithinPageFromHash(
+	hash uint64,
+	updateLane int,
+	estimateLane int,
+	probeOrdinal uint64,
+	delta float64,
+) float64 {
+	s.validateLane(updateLane)
+	s.validateLane(estimateLane)
+	if updateLane == estimateLane {
+		panic("interleaved CMS: update and estimate lanes must differ")
+	}
+	if !s.groupsStayWithinPages {
+		panic("interleaved CMS: same-page diversification requires page-contained lane groups")
+	}
+
+	minimumMagnitude := math.MaxFloat64
+	best := 0.0
+	rowBase := 0
+
+	for row := 0; row < s.rows; row++ {
+		rowHash := (hash ^ rowMul[row]) * rowMul[row]
+		updateLogicalIndex := rowBase + s.columnFromHash(rowHash>>32)
+		updateGroupBase := updateLogicalIndex * s.lanes
+		pageIndex := updateGroupBase >> pageShift
+
+		// Restrict candidates to the source counter's page and the current row.
+		// The row clamp matters when a row ends partway through a page.
+		firstLogicalIndex := (pageIndex << pageShift) / s.lanes
+		if firstLogicalIndex < rowBase {
+			firstLogicalIndex = rowBase
+		}
+		lastLogicalIndex := ((pageIndex + 1) << pageShift) / s.lanes
+		rowEnd := rowBase + s.columns
+		if lastLogicalIndex > rowEnd {
+			lastLogicalIndex = rowEnd
+		}
+
+		probeLogicalIndex := updateLogicalIndex
+		logicalCellsOnPage := lastLogicalIndex - firstLogicalIndex
+		if logicalCellsOnPage > 1 {
+			alternativeCount := logicalCellsOnPage - 1
+			phase := hashInsertionCount(
+				hash^rowMul[row]^uint64(estimateLane)*goldenRatio64,
+			) % uint64(alternativeCount)
+			probeSlot := int((probeOrdinal + phase) %
+				uint64(alternativeCount))
+			updateSlot := updateLogicalIndex - firstLogicalIndex
+			if probeSlot >= updateSlot {
+				probeSlot++
+			}
+			probeLogicalIndex = firstLogicalIndex + probeSlot
+		}
+
+		page := s.pages[pageIndex]
+		probePhysicalIndex := probeLogicalIndex*s.lanes + estimateLane
+		probedValue := page[probePhysicalIndex&pageMask]
+		page[(updateGroupBase+updateLane)&pageMask] += delta
+
+		if magnitude := AbsFloat64(probedValue); magnitude < minimumMagnitude {
+			minimumMagnitude = magnitude
+			best = probedValue
+		}
+
+		rowBase += s.columns
+	}
+
+	return best
+}
+
+// updateAndEstimateAllOtherFromHash updates one lane and estimates every other
+// lane at the same positions. Position derivation is shared by every probe and
+// lane groups contained in a page require only one page-table lookup per row.
+func (s *interleavedCountMinSketch) updateAndEstimateAllOtherFromHash(
+	hash uint64,
+	updateLane int,
+	delta float64,
+	estimates []float64,
+) {
+	s.validateLane(updateLane)
+	if len(estimates) < s.lanes {
+		panic("interleaved CMS: all-probe estimate buffer is too small")
+	}
+	for lane := 0; lane < s.lanes; lane++ {
+		estimates[lane] = math.MaxFloat64
+	}
+
+	rowBase := 0
+	for row := 0; row < s.rows; row++ {
+		rowHash := (hash ^ rowMul[row]) * rowMul[row]
+		logicalIndex := rowBase + s.columnFromHash(rowHash>>32)
+		groupBase := logicalIndex * s.lanes
+		groupOffset := groupBase & pageMask
+
+		if groupOffset+s.lanes <= pageSizeFloats {
+			page := s.pages[groupBase>>pageShift]
+			page[groupOffset+updateLane] += delta
+			for lane := 0; lane < s.lanes; lane++ {
+				if lane == updateLane {
+					continue
+				}
+				value := page[groupOffset+lane]
+				if AbsFloat64(value) < AbsFloat64(estimates[lane]) {
+					estimates[lane] = value
+				}
+			}
+		} else {
+			updatePhysicalIndex := groupBase + updateLane
+			s.pages[updatePhysicalIndex>>pageShift][updatePhysicalIndex&pageMask] += delta
+			for lane := 0; lane < s.lanes; lane++ {
+				if lane == updateLane {
+					continue
+				}
+				physicalIndex := groupBase + lane
+				value := s.pages[physicalIndex>>pageShift][physicalIndex&pageMask]
+				if AbsFloat64(value) < AbsFloat64(estimates[lane]) {
+					estimates[lane] = value
+				}
+			}
+		}
+
+		rowBase += s.columns
+	}
+	// Callers skip the source lane; zeroing it avoids exposing the sentinel if
+	// the buffer is inspected while debugging.
+	estimates[updateLane] = 0
+}
+
 // updateAndEstimateAtPositions updates one lane and estimates another lane at
 // the corresponding row positions. When the complete lane group is contained
 // in one page, each row needs only one page-table lookup.

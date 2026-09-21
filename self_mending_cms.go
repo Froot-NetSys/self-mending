@@ -313,6 +313,45 @@ func (s SelfMendingCountMinSketch) WeightedAvgUnseenError() float64 {
 	return unseenTotalSum / float64(totalSamples)
 }
 
+func insertionWeightedAverage(
+	insertedElements []uint64,
+	metric func(int) float64,
+) float64 {
+	var weightedSum float64
+	var totalMass uint64
+
+	for i, mass := range insertedElements {
+		weightedSum += metric(i) * float64(mass)
+		totalMass += mass
+	}
+
+	if totalMass == 0 {
+		return 0
+	}
+	return weightedSum / float64(totalMass)
+}
+
+// ScaledAvg returns the average unseen error across sub-sketches, weighting
+// each sub-sketch by the number of elements inserted into that same sub-sketch.
+func (s SelfMendingCountMinSketch) ScaledAvg() float64 {
+	return insertionWeightedAverage(s.insertedElements, s.AvgUnseenError)
+}
+
+// ScaledAvgRelative returns the average relative unseen error across
+// sub-sketches, weighting each sub-sketch by its insertion count.
+func (s SelfMendingCountMinSketch) ScaledAvgRelative() float64 {
+	return insertionWeightedAverage(
+		s.insertedElements,
+		s.AvgRelativeUnseenError,
+	)
+}
+
+// ScaledAvgEWMA returns the EWMA unseen error across sub-sketches, weighting
+// each sub-sketch by the number of elements inserted into that same sub-sketch.
+func (s SelfMendingCountMinSketch) ScaledAvgEWMA() float64 {
+	return insertionWeightedAverage(s.insertedElements, s.EWMAUnseenError)
+}
+
 func (s SelfMendingCountMinSketch) WeightedAvgEWMAUnseenError() float64 {
 	var weightedSum float64
 	var totalSamples uint64

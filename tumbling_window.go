@@ -59,17 +59,17 @@ func defaultWeightFunc(_ string, _ int64, _ float64) float64 { return 1 }
 // the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
 type WindowStats struct {
 	Index                      int64
-	Col                        int
+	Col                        int // uniform width, or rounded-up average width in aligned mode
 	Row                        int
+	Cells                      int // exact logical counter count across sub-sketches
 	Samples                    uint64
 	WeightedAvgUnseenError     float64
 	WeightedAvgEWMAUnseenError float64
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
-// window that just closed. The returned value is normalized (forced even,
-// clamped to [MinCol, MaxCol]) by the framework, so a policy may return any
-// positive int.
+// window that just closed. The default scheme normalizes it to the configured
+// bounds. In aligned mode, it must already be global minimum * 2^k.
 type AdaptPolicy interface {
 	NextCol(prev WindowStats) int
 }
@@ -168,6 +168,7 @@ type TumblingConfig struct {
 	// (integer divide-by-zero in indexLevel). Must be positive and, since the
 	// self-mending sketch splits it across sub-sketches, divisible by their count.
 	GlobalMinCMSCol int
+	AlignedHashing  bool // opt in to global-min * 2^k row widths and row-at-a-time growth
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
 	Weight     WeightFunc  // nil => defaultWeightFunc (1 per insertion, i.e. counts)
@@ -244,8 +245,9 @@ func (w *TumblingWindow) Estimate(key string) float64 {
 func (w *TumblingWindow) stats() WindowStats {
 	return WindowStats{
 		Index:                      w.index,
-		Col:                        w.cms.SubSketchCol() * w.cms.NumSubSketches(),
+		Col:                        w.cms.EffectiveCol(),
 		Row:                        w.cms.Row(),
+		Cells:                      w.cms.CellCount(),
 		Samples:                    w.samples,
 		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
 		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
@@ -277,8 +279,17 @@ func (s *WindowedSeries) windowIndex(t int64) int64 {
 }
 
 func (s *WindowedSeries) openWindow(index int64, col int) error {
-	col = normalizeCol(col, s.cfg)
-	cms, err := NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+	var cms SelfMendingCountMinSketch
+	var err error
+	if s.cfg.AlignedHashing {
+		if err = validateAlignedWindowCol(col, s.cfg); err != nil {
+			return err
+		}
+		cms, err = NewAlignedSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+	} else {
+		col = normalizeCol(col, s.cfg)
+		cms, err = NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+	}
 	if err != nil {
 		return err
 	}
@@ -304,12 +315,19 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 // closeCurrent finalizes s.cur: it derives the next window's width from the
 // self-error estimate, then pushes the window onto the retention ring (evicting
 // and freeing the oldest beyond Retain).
-func (s *WindowedSeries) closeCurrent() {
+func (s *WindowedSeries) closeCurrent() error {
 	if s.cur == nil {
-		return
+		return nil
 	}
+	stats := s.cur.stats()
+	nextCol := s.cfg.Adapt.NextCol(stats)
+	if s.cfg.AlignedHashing {
+		if err := validateAlignedWindowCol(nextCol, s.cfg); err != nil {
+			return err
+		}
+	}
+	s.nextCol = nextCol
 	s.cur.closed = true
-	s.nextCol = s.cfg.Adapt.NextCol(s.cur.stats())
 
 	s.closed = append(s.closed, s.cur)
 	for len(s.closed) > s.cfg.Retain {
@@ -318,6 +336,7 @@ func (s *WindowedSeries) closeCurrent() {
 		_ = old.free()
 	}
 	s.cur = nil
+	return nil
 }
 
 func (s *WindowedSeries) insert(t int64, val float64) error {
@@ -333,7 +352,9 @@ func (s *WindowedSeries) insert(t int64, val float64) error {
 			return err
 		}
 	case idx > s.cur.index:
-		s.closeCurrent()
+		if err := s.closeCurrent(); err != nil {
+			return err
+		}
 		col := s.nextCol
 		if col == 0 {
 			col = s.cfg.InitCol
@@ -464,21 +485,42 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		return nil, errors.New("TumblingWindowManager: InitCol must be positive")
 	}
 
-	// Width clamps: defaults and evenness.
-	if cfg.GlobalMinCMSCol <= 1 {
-		cfg.GlobalMinCMSCol = CM_MIN_COL_NO
-	}
-	if cfg.GlobalMinCMSCol%2 != 0 {
-		cfg.GlobalMinCMSCol++
-	}
-	if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
-		cfg.MaxCol = 2 * CM_COL_NO
-	}
-	if cfg.MaxCol%2 != 0 {
-		cfg.MaxCol--
-	}
-	if cfg.GlobalMinCMSCol > cfg.MaxCol {
-		return nil, fmt.Errorf("TumblingWindowManager: GlobalMinCMSCol (%d) exceeds MaxCol (%d)", cfg.GlobalMinCMSCol, cfg.MaxCol)
+	if cfg.AlignedHashing {
+		if cfg.Row > CM_ROW_NO {
+			return nil, fmt.Errorf("TumblingWindowManager: aligned row count %d exceeds %d", cfg.Row, CM_ROW_NO)
+		}
+		if cfg.GlobalMinCMSCol == 0 {
+			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
+		}
+		if cfg.GlobalMinCMSCol < 0 || cfg.GlobalMinCMSCol%2 != 0 || cfg.GlobalMinCMSCol > 2*CM_COL_NO {
+			return nil, fmt.Errorf("TumblingWindowManager: invalid aligned GlobalMinCMSCol %d", cfg.GlobalMinCMSCol)
+		}
+		if cfg.MaxCol == 0 {
+			cfg.MaxCol = 2 * CM_COL_NO
+		}
+		if cfg.MaxCol < 0 || cfg.MaxCol > 2*CM_COL_NO || cfg.MaxCol%2 != 0 {
+			return nil, fmt.Errorf("TumblingWindowManager: invalid aligned MaxCol %d", cfg.MaxCol)
+		}
+		if err := validateAlignedWindowCol(cfg.InitCol, &cfg); err != nil {
+			return nil, err
+		}
+	} else {
+		// Keep the existing scheme's width normalization.
+		if cfg.GlobalMinCMSCol <= 1 {
+			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
+		}
+		if cfg.GlobalMinCMSCol%2 != 0 {
+			cfg.GlobalMinCMSCol++
+		}
+		if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
+			cfg.MaxCol = 2 * CM_COL_NO
+		}
+		if cfg.MaxCol%2 != 0 {
+			cfg.MaxCol--
+		}
+		if cfg.GlobalMinCMSCol > cfg.MaxCol {
+			return nil, fmt.Errorf("TumblingWindowManager: GlobalMinCMSCol (%d) exceeds MaxCol (%d)", cfg.GlobalMinCMSCol, cfg.MaxCol)
+		}
 	}
 
 	if cfg.Retain < 0 {
@@ -487,15 +529,14 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.HeavyHitters < 0 {
 		cfg.HeavyHitters = 0
 	}
-	// Segment size of the expandable index scheme. Default to CM_MIN_COL_NO so that
-	// callers that don't care about expansion still get a valid (non-zero) value
-	// instead of a divide-by-zero deeper in NewCountMinSketch. Round up to an even
-	// number because the self-mending sketch splits it across two sub-sketches.
-	if cfg.GlobalMinCMSCol <= 0 {
-		cfg.GlobalMinCMSCol = CM_MIN_COL_NO
-	}
-	if cfg.GlobalMinCMSCol%2 != 0 {
-		cfg.GlobalMinCMSCol++
+	if !cfg.AlignedHashing {
+		// Retain the original scheme's segment-size normalization.
+		if cfg.GlobalMinCMSCol <= 0 {
+			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
+		}
+		if cfg.GlobalMinCMSCol%2 != 0 {
+			cfg.GlobalMinCMSCol++
+		}
 	}
 	if cfg.TargetError <= 0 {
 		cfg.TargetError = 1.0
@@ -671,4 +712,15 @@ func normalizeCol(col int, cfg *TumblingConfig) int {
 		col -= 2
 	}
 	return col
+}
+
+func validateAlignedWindowCol(col int, cfg *TumblingConfig) error {
+	if col < cfg.GlobalMinCMSCol || col > cfg.MaxCol || col%2 != 0 {
+		return fmt.Errorf("TumblingWindowManager: aligned col %d is outside [%d, %d] or not divisible by 2", col, cfg.GlobalMinCMSCol, cfg.MaxCol)
+	}
+	_, err := alignedStepForRowWidth(cfg.Row, cfg.GlobalMinCMSCol/2, col/2)
+	if err != nil {
+		return fmt.Errorf("TumblingWindowManager: invalid aligned col %d: %w", col, err)
+	}
+	return nil
 }

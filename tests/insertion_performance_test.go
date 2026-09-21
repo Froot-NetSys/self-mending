@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	sm "github.com/froot-netsys/self-mending"
+	"github.com/froot-netsys/self-mending/baselines/imc21"
+	"github.com/froot-netsys/self-mending/baselines/scream"
 )
 
 const (
@@ -25,14 +27,18 @@ const (
 	randomSeed = int64(42)
 	streamSeed = int64(21)
 	globalMin  = 128
+
+	screamHHThreshold = 100.0
+	imc21Delta        = 0.05
 )
 
-var unseenErrorSink float64
+var measurementSink float64
 
 type insertionBenchmarkSketch struct {
-	insert      func(string, float64)
-	unseenError func() float64
-	close       func() error
+	insert         func(string, float64)
+	measurement    func() float64
+	candidateCount func() int
+	close          func() error
 }
 
 type weightedInsertionSketch interface {
@@ -51,7 +57,7 @@ func wrapWeightedSketch[S weightedInsertionSketch](
 
 	return insertionBenchmarkSketch{
 		insert:      sketch.SelfMendingCMProcessing,
-		unseenError: sketch.WeightedAvgUnseenError,
+		measurement: sketch.WeightedAvgUnseenError,
 		close:       sketch.FreeCountSketch,
 	}, nil
 }
@@ -97,8 +103,73 @@ func randomProbeBenchmarkFactory() (insertionBenchmarkSketch, error) {
 
 	return insertionBenchmarkSketch{
 		insert:      sketch.SelfMendingCMProcessing,
-		unseenError: sketch.AvgUnseenError,
+		measurement: sketch.AvgUnseenError,
 		close:       sketch.FreeCountSketch,
+	}, nil
+}
+
+func screamBenchmarkFactory() (insertionBenchmarkSketch, error) {
+	var currentKey string
+	// A fixed timestamp keeps every insertion in the same fixed-width window.
+	manager, err := scream.NewTumblingWindowManager(scream.TumblingConfig{
+		WindowSize:   1,
+		Rows:         benchmarkRows,
+		Seed:         hashSeed,
+		InitialWidth: benchmarkColumns,
+		MinWidth:     benchmarkColumns,
+		MaxWidth:     benchmarkColumns,
+		HHThreshold:  screamHHThreshold,
+		Key: func(_ string, _ int64, _ float64) string {
+			return currentKey
+		},
+		Weight: func(_ string, _ int64, value float64) float64 {
+			return value
+		},
+	})
+	if err != nil {
+		return insertionBenchmarkSketch{}, err
+	}
+	var lastPrecision float64
+	return insertionBenchmarkSketch{
+		insert: func(key string, delta float64) {
+			currentKey = key
+			if err := manager.Insert("benchmark", 0, delta); err != nil {
+				panic(err)
+			}
+			window, ok := manager.CurrentWindow("benchmark")
+			if !ok {
+				panic("SCREAM benchmark has no current window")
+			}
+			lastPrecision = window.CurrentPrecision(screamHHThreshold)
+		},
+		measurement: func() float64 { return lastPrecision },
+		candidateCount: func() int {
+			window, ok := manager.CurrentWindow("benchmark")
+			if !ok {
+				return 0
+			}
+			return window.CandidateCount()
+		},
+		close: func() error { return nil },
+	}, nil
+}
+
+func imc21BenchmarkFactory() (insertionBenchmarkSketch, error) {
+	sketch, err := imc21.NewCountMinSketch(benchmarkRows, benchmarkColumns, hashSeed)
+	if err != nil {
+		return insertionBenchmarkSketch{}, err
+	}
+	var lastBound float64
+	return insertionBenchmarkSketch{
+		insert: func(key string, delta float64) {
+			sketch.Add(key, delta)
+			lastBound, err = imc21.ErrorBound(sketch, imc21Delta)
+			if err != nil {
+				panic(err)
+			}
+		},
+		measurement: func() float64 { return lastBound },
+		close:       func() error { return nil },
 	}, nil
 }
 
@@ -216,6 +287,14 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 			name:      distribution + "/random-probe",
 			newSketch: randomProbeBenchmarkFactory,
 		},
+		{
+			name:      distribution + "/scream-hh-precision",
+			newSketch: screamBenchmarkFactory,
+		},
+		{
+			name:      distribution + "/imc21-error-bound",
+			newSketch: imc21BenchmarkFactory,
+		},
 	}
 
 	for _, benchmarkCase := range benchmarkCases {
@@ -235,7 +314,10 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 			}
 
 			b.StopTimer()
-			unseenErrorSink = sketch.unseenError()
+			measurementSink = sketch.measurement()
+			if sketch.candidateCount != nil {
+				b.ReportMetric(float64(sketch.candidateCount()), "candidates")
+			}
 		})
 	}
 }

@@ -72,6 +72,17 @@ func NewAlignedSelfMeasuringCountMinSketchWithSubSketches(row, col, numSubSketch
 	return newSelfMeasuringCountMinSketch(row, col, numSubSketches, seed, splitSeed, globalMinCMSCol, true, -1)
 }
 
+// NewAlignedSelfMeasuringCountMinSketchAtStep creates a fresh aligned sketch at
+// an exact row-expansion step. Unlike the width constructors, it can represent
+// a mixed layout: at each step one more row is doubled in every sub-sketch.
+// Step zero starts with globalMinCMSCol/numSubSketches counters per row.
+func NewAlignedSelfMeasuringCountMinSketchAtStep(row, step, numSubSketches int, seed uint64, splitSeed uint32, globalMinCMSCol int) (SelfMendingCountMinSketch, error) {
+	if step < 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch NewAligned: step must be non-negative")
+	}
+	return newSelfMeasuringCountMinSketch(row, globalMinCMSCol, numSubSketches, seed, splitSeed, globalMinCMSCol, true, step)
+}
+
 func newSelfMeasuringCountMinSketch(row, col, numSubSketches int, seed uint64, splitSeed uint32, global_min_cms_col int, aligned bool, alignedStep int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")

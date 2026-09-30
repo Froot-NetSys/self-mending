@@ -303,3 +303,169 @@ func TestAlignedTumblingWindowKeepsLegacyOptional(t *testing.T) {
 		_ = manager.Free()
 	}
 }
+
+func TestAlignedSelfMendingAtStepBuildsMixedRows(t *testing.T) {
+	sketch, err := NewAlignedSelfMeasuringCountMinSketchAtStep(3, 1, 4, 17, 29, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sketch.FreeCountSketch() }()
+	if got, want := sketch.CellCount(), 48; got != want {
+		t.Fatalf("cells = %d, want %d", got, want)
+	}
+	if got, aligned := sketch.alignedStep(); !aligned || got != 1 {
+		t.Fatalf("aligned step = %d, aligned = %v; want step 1", got, aligned)
+	}
+	for i := range sketch.cm {
+		for row, want := range []int{6, 3, 3} {
+			_, width := sketch.cm[i].rowLayout(row)
+			if width != want {
+				t.Fatalf("sub-sketch %d row %d width = %d, want %d", i, row, width, want)
+			}
+		}
+	}
+	sketch.SelfMendingCMProcessing("key", 1)
+	if got := sketch.EstimateString("key"); got != 1 {
+		t.Fatalf("estimate after insert = %v, want 1", got)
+	}
+	if _, err := NewAlignedSelfMeasuringCountMinSketchAtStep(3, -1, 4, 17, 29, 12); err == nil {
+		t.Fatal("negative step should fail rather than choose a uniform layout")
+	}
+	if _, err := NewAlignedSelfMeasuringCountMinSketchAtStep(3, alignedMaxStep(3, 3)+1, 4, 17, 29, 12); err == nil {
+		t.Fatal("step beyond the maximum row width should fail")
+	}
+}
+
+func TestAlignedRelativeWindowRejectsInvalidConfiguration(t *testing.T) {
+	base := TumblingConfig{
+		WindowSize: 1, Row: 3, NumSubSketches: 4,
+		InitCol: 24, MaxCol: 32, GlobalMinCMSCol: 12,
+		AlignedHashing: true, AlignedRelativeControl: true, TargetError: 0.1,
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*TumblingConfig)
+	}{
+		{"missing aligned hashing", func(cfg *TumblingConfig) { cfg.AlignedHashing = false }},
+		{"conflicting width policy", func(cfg *TumblingConfig) { cfg.Adapt = NewProportionalErrController(0.1, 0, 0) }},
+		{"missing target", func(cfg *TumblingConfig) { cfg.TargetError = 0 }},
+		{"unaligned starting width", func(cfg *TumblingConfig) { cfg.InitCol = 20 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			tc.edit(&cfg)
+			if _, err := NewTumblingWindowManager(cfg); err == nil {
+				t.Fatal("invalid aligned relative configuration was accepted")
+			}
+		})
+	}
+}
+
+func TestAlignedRelativeErrControllerSelectsRowSteps(t *testing.T) {
+	controller := alignedRelativeErrController{
+		target: 0.1, row: 3, globalMinCol: 12, maxCol: 48, numSubSketches: 4,
+	}
+	base := WindowStats{Row: 3, Cells: 72, Aligned: true, AlignedStep: 3, Samples: 100}
+	for _, tc := range []struct {
+		name  string
+		error float64
+		want  int
+	}{
+		{name: "one row growth", error: 0.11, want: 4},
+		{name: "proportional growth", error: 0.2, want: 6},
+		{name: "hold", error: 0.07, want: 3},
+		{name: "shrink", error: 0.01, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := base
+			stats.ScaledAvgRelativeUnseenError = tc.error
+			if got := controller.NextStep(stats); got != tc.want {
+				t.Fatalf("next step = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	base.Samples = 0
+	base.ScaledAvgRelativeUnseenError = 1
+	if got := controller.NextStep(base); got != 3 {
+		t.Fatalf("empty window next step = %d, want 3", got)
+	}
+	controller.maxCol = 32
+	base.Samples = 100
+	if got := controller.NextStep(base); got != 4 {
+		t.Fatalf("capped next step = %d, want 4", got)
+	}
+}
+
+func TestAlignedRelativeWindowBuildsFreshMixedLayouts(t *testing.T) {
+	cfg := TumblingConfig{
+		WindowSize: 1, Row: 3, NumSubSketches: 4,
+		InitCol: 24, MaxCol: 32, GlobalMinCMSCol: 12,
+		AlignedHashing: true, AlignedRelativeControl: true,
+		TargetError: 1e-8, Retain: 2,
+	}
+	manager, err := NewTumblingWindowManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Free() }()
+	for i := 0; i < 1000; i++ {
+		if err := manager.Insert("series", 0, float64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, ok := manager.WindowStatsAt("series", 0)
+	if !ok || stats.AlignedStep != 3 || stats.Cells != 72 || stats.ScaledAvgRelativeUnseenError <= cfg.TargetError {
+		t.Fatalf("first window stats = %+v, found = %v", stats, ok)
+	}
+	firstWindow, _ := manager.CurrentWindow("series")
+	if got, want := stats.ScaledAvgRelativeUnseenError, firstWindow.cms.ScaledAvgRelative(); got != want {
+		t.Fatalf("controller signal = %v, ScaledAvgRelative = %v", got, want)
+	}
+	if got := stats.WeightedAvgUnseenError / float64(stats.Samples); got == stats.ScaledAvgRelativeUnseenError {
+		t.Fatal("scaled relative error unexpectedly equals final-count-normalized absolute error")
+	}
+	if err := manager.Insert("series", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	stats, ok = manager.WindowStatsAt("series", 1)
+	if !ok || stats.AlignedStep != 4 || stats.Cells != 96 {
+		t.Fatalf("grown window stats = %+v, found = %v; want mixed step 4 and 96 cells", stats, ok)
+	}
+	for i := 0; i < 100; i++ {
+		if err := manager.Insert("series", 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.Insert("series", 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	stats, ok = manager.WindowStatsAt("series", 2)
+	if !ok || stats.AlignedStep != 1 || stats.Cells != 48 || stats.Samples != 1 {
+		t.Fatalf("shrunk window stats = %+v, found = %v; want fresh mixed step 1", stats, ok)
+	}
+	old, ok := manager.WindowStatsAt("series", 0)
+	if !ok || old.AlignedStep != 3 || old.Cells != 72 {
+		t.Fatalf("first window changed after later adaptation: %+v, found = %v", old, ok)
+	}
+}
+
+func TestTumblingWindowAllowsFourRegularSubSketches(t *testing.T) {
+	manager, err := NewTumblingWindowManager(TumblingConfig{
+		WindowSize: 1, Row: 3, NumSubSketches: 4,
+		InitCol: 24, MaxCol: 32, GlobalMinCMSCol: 12,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Free() }()
+	if err := manager.Insert("series", 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	window, _ := manager.CurrentWindow("series")
+	if got := window.cms.NumSubSketches(); got != 4 {
+		t.Fatalf("sub-sketches = %d, want 4", got)
+	}
+	if got := window.stats().Cells; got != 72 {
+		t.Fatalf("cells = %d, want 72", got)
+	}
+}

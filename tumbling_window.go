@@ -3,6 +3,7 @@ package self_mending
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -14,11 +15,10 @@ import (
 // Each window owns a *fresh* SelfMendingCountMinSketch. As samples arrive they
 // are inserted into the current window's sketch. When a sample crosses the
 // window boundary the current window is closed and a new one is opened. The new
-// window's width (col) is chosen by an AdaptPolicy from the *self-error
-// estimate* (the unseen-error signal) measured on the window that just closed:
-// a window that collided a lot gets more columns next time, one that was very
-// clean gets fewer. row, the hash seeds and the split seed stay fixed so
-// successive windows remain comparable.
+// window's size is chosen from the self-measured unseen error of the window
+// that just closed. AdaptPolicy chooses a uniform width; the aligned relative
+// controller chooses an exact row-expansion step. The row count and seeds stay
+// fixed so successive windows remain comparable.
 //
 // Closed windows are retained in a per-series ring buffer (Retain windows) so
 // recent history stays queryable; evicted windows return their backing arrays
@@ -56,15 +56,18 @@ func defaultWeightFunc(_ string, _ int64, _ float64) float64 { return 1 }
 
 // WindowStats is the snapshot handed to an AdaptPolicy when a window closes.
 // WeightedAvgUnseenError / WeightedAvgEWMAUnseenError are the sample-count-weighted blend of
-// the two sub-sketches' unseen-error estimates (see TumblingWindow.stats).
+// the sub-sketches' unseen-error estimates (see TumblingWindow.stats).
 type WindowStats struct {
-	Index                      int64
-	Col                        int // uniform width, or rounded-up average width in aligned mode
-	Row                        int
-	Cells                      int // exact logical counter count across sub-sketches
-	Samples                    uint64
-	WeightedAvgUnseenError     float64
-	WeightedAvgEWMAUnseenError float64
+	Index                        int64
+	Col                          int // uniform width, or rounded-up average width in aligned mode
+	Row                          int
+	Cells                        int // exact logical counter count across sub-sketches
+	AlignedStep                  int // exact mixed-row layout step when Aligned is true
+	Aligned                      bool
+	Samples                      uint64
+	WeightedAvgUnseenError       float64
+	WeightedAvgEWMAUnseenError   float64
+	ScaledAvgRelativeUnseenError float64 // the sketch's ScaledAvgRelative() measurement
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
@@ -145,20 +148,71 @@ func NewProportionalErrController(target, minFactor, maxFactor float64) AdaptPol
 	return proportionalErrController{target: target, minFactor: minFactor, maxFactor: maxFactor}
 }
 
+// alignedRelativeErrController selects a valid mixed-row layout using the
+// window's scaled average relative unseen error.
+// Growth follows the error/target ratio, capped at four times the current
+// counter budget. Shrinkage retains the default controller's quarter-target
+// band and halves the desired budget. Both directions select exact row steps.
+type alignedRelativeErrController struct {
+	target         float64
+	row            int
+	globalMinCol   int
+	maxCol         int
+	numSubSketches int
+}
+
+func (c alignedRelativeErrController) NextStep(prev WindowStats) int {
+	step := prev.AlignedStep
+	if prev.Samples == 0 {
+		return step
+	}
+	observed := prev.ScaledAvgRelativeUnseenError
+	desiredCells := float64(prev.Cells)
+	switch {
+	case observed > c.target:
+		desiredCells *= math.Min(4, observed/c.target)
+		maxStep := alignedMaxStep(c.row, c.globalMinCol/c.numSubSketches)
+		next := step
+		for candidate := step + 1; candidate <= maxStep; candidate++ {
+			_, _, cells := alignedLayout(c.row, c.globalMinCol, candidate)
+			if cells > c.row*c.maxCol {
+				break
+			}
+			next = candidate
+			if float64(cells) >= desiredCells {
+				break
+			}
+		}
+		return next
+	case observed < c.target*0.25:
+		desiredCells /= 2
+		for candidate := step - 1; candidate >= 0; candidate-- {
+			_, _, cells := alignedLayout(c.row, c.globalMinCol, candidate)
+			if float64(cells) <= desiredCells {
+				return candidate
+			}
+		}
+		return 0
+	default:
+		return step
+	}
+}
+
 // TumblingConfig configures a TumblingWindowManager. WindowSize and the
 // timestamps share the same unit (Prometheus uses milliseconds).
 type TumblingConfig struct {
 	WindowSize int64 // window length in timestamp units; must be > 0
 	Origin     int64 // alignment epoch; windowIndex = floor((t-Origin)/WindowSize)
 
-	Row       int    // fixed number of hash rows per sub-sketch
-	Seed      uint64 // 64-bit hash seed; per-row independence comes from rowMul, not this
-	SplitSeed uint32 // seed routing keys between the two sub-sketches
+	Row            int    // fixed number of hash rows per sub-sketch
+	NumSubSketches int    // zero uses the existing default of two
+	Seed           uint64 // 64-bit hash seed; per-row independence comes from rowMul, not this
+	SplitSeed      uint32 // seed routing keys between sub-sketches
 
-	InitCol int // even width of the first window (per series); must be > 0
-	MaxCol  int // upper clamp for adapted width (default 2*CM_COL_NO)
+	InitCol int // combined per-row width of the first window; must be > 0
+	MaxCol  int // uniform width cap; aligned relative mode caps cells at Row*MaxCol
 
-	TargetError float64 // target weighted unseen error for the default policy (default 1.0)
+	TargetError float64 // target weighted unseen error by default; scaled relative target with AlignedRelativeControl
 
 	Retain int // number of closed windows kept queryable per series (>= 0)
 
@@ -167,8 +221,9 @@ type TumblingConfig struct {
 	// set it; left at its zero value it would reach NewCountMinSketch as 0 and panic
 	// (integer divide-by-zero in indexLevel). Must be positive and, since the
 	// self-mending sketch splits it across sub-sketches, divisible by their count.
-	GlobalMinCMSCol int
-	AlignedHashing  bool // opt in to global-min * 2^k row widths and row-at-a-time growth
+	GlobalMinCMSCol        int
+	AlignedHashing         bool // opt in to global-min * 2^k row widths and row-at-a-time growth
+	AlignedRelativeControl bool // use ScaledAvgRelative() to choose exact aligned row steps
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
 	Weight     WeightFunc  // nil => defaultWeightFunc (1 per insertion, i.e. counts)
@@ -240,17 +295,22 @@ func (w *TumblingWindow) Estimate(key string) float64 {
 	return w.cms.EstimateString(key)
 }
 
-// stats blends the two sub-sketches' unseen-error estimates, weighting each by
+// stats blends the sub-sketches' unseen-error estimates, weighting each by
 // the number of unseen-error samples it accumulated.
 func (w *TumblingWindow) stats() WindowStats {
+	step, aligned := w.cms.alignedStep()
+	avgUnseen := w.cms.WeightedAvgUnseenError()
 	return WindowStats{
-		Index:                      w.index,
-		Col:                        w.cms.EffectiveCol(),
-		Row:                        w.cms.Row(),
-		Cells:                      w.cms.CellCount(),
-		Samples:                    w.samples,
-		WeightedAvgUnseenError:     w.cms.WeightedAvgUnseenError(),
-		WeightedAvgEWMAUnseenError: w.cms.WeightedAvgEWMAUnseenError(),
+		Index:                        w.index,
+		Col:                          w.cms.EffectiveCol(),
+		Row:                          w.cms.Row(),
+		Cells:                        w.cms.CellCount(),
+		AlignedStep:                  step,
+		Aligned:                      aligned,
+		Samples:                      w.samples,
+		WeightedAvgUnseenError:       avgUnseen,
+		WeightedAvgEWMAUnseenError:   w.cms.WeightedAvgEWMAUnseenError(),
+		ScaledAvgRelativeUnseenError: w.cms.ScaledAvgRelative(),
 	}
 }
 
@@ -260,12 +320,14 @@ func (w *TumblingWindow) free() error {
 
 // WindowedSeries holds the tumbling-window state for one time series.
 type WindowedSeries struct {
-	seriesID    string
-	cfg         *TumblingConfig
-	cur         *TumblingWindow
-	closed      []*TumblingWindow // ring buffer, len <= cfg.Retain
-	nextCol     int               // adapted width for the next window to open
-	droppedLate uint64
+	seriesID           string
+	cfg                *TumblingConfig
+	cur                *TumblingWindow
+	closed             []*TumblingWindow // ring buffer, len <= cfg.Retain
+	nextCol            int               // adapted width for the next window to open
+	nextAlignedStep    int
+	hasNextAlignedStep bool
+	droppedLate        uint64
 }
 
 func (s *WindowedSeries) windowIndex(t int64) int64 {
@@ -282,13 +344,20 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 	var cms SelfMendingCountMinSketch
 	var err error
 	if s.cfg.AlignedHashing {
-		if err = validateAlignedWindowCol(col, s.cfg); err != nil {
-			return err
+		if s.cfg.AlignedRelativeControl && s.hasNextAlignedStep {
+			if err = validateAlignedWindowStep(s.nextAlignedStep, s.cfg); err != nil {
+				return err
+			}
+			cms, err = NewAlignedSelfMeasuringCountMinSketchAtStep(s.cfg.Row, s.nextAlignedStep, s.cfg.NumSubSketches, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+		} else {
+			if err = validateAlignedWindowCol(col, s.cfg); err != nil {
+				return err
+			}
+			cms, err = NewAlignedSelfMeasuringCountMinSketchWithSubSketches(s.cfg.Row, col, s.cfg.NumSubSketches, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 		}
-		cms, err = NewAlignedSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	} else {
 		col = normalizeCol(col, s.cfg)
-		cms, err = NewSelfMeasuringCountMinSketch(s.cfg.Row, col, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
+		cms, err = NewSelfMeasuringCountMinSketchWithSubSketches(s.cfg.Row, col, s.cfg.NumSubSketches, s.cfg.Seed, s.cfg.SplitSeed, s.cfg.GlobalMinCMSCol)
 	}
 	if err != nil {
 		return err
@@ -320,13 +389,27 @@ func (s *WindowedSeries) closeCurrent() error {
 		return nil
 	}
 	stats := s.cur.stats()
-	nextCol := s.cfg.Adapt.NextCol(stats)
-	if s.cfg.AlignedHashing {
-		if err := validateAlignedWindowCol(nextCol, s.cfg); err != nil {
+	if s.cfg.AlignedRelativeControl {
+		controller := alignedRelativeErrController{
+			target: s.cfg.TargetError, row: s.cfg.Row,
+			globalMinCol: s.cfg.GlobalMinCMSCol, maxCol: s.cfg.MaxCol,
+			numSubSketches: s.cfg.NumSubSketches,
+		}
+		nextStep := controller.NextStep(stats)
+		if err := validateAlignedWindowStep(nextStep, s.cfg); err != nil {
 			return err
 		}
+		s.nextAlignedStep = nextStep
+		s.hasNextAlignedStep = true
+	} else {
+		nextCol := s.cfg.Adapt.NextCol(stats)
+		if s.cfg.AlignedHashing {
+			if err := validateAlignedWindowCol(nextCol, s.cfg); err != nil {
+				return err
+			}
+		}
+		s.nextCol = nextCol
 	}
-	s.nextCol = nextCol
 	s.cur.closed = true
 
 	s.closed = append(s.closed, s.cur)
@@ -484,6 +567,20 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.InitCol <= 0 {
 		return nil, errors.New("TumblingWindowManager: InitCol must be positive")
 	}
+	if cfg.NumSubSketches == 0 {
+		cfg.NumSubSketches = 2
+	}
+	if cfg.NumSubSketches < 0 {
+		return nil, errors.New("TumblingWindowManager: NumSubSketches must be positive")
+	}
+	if cfg.AlignedRelativeControl {
+		if !cfg.AlignedHashing || cfg.Adapt != nil {
+			return nil, errors.New("TumblingWindowManager: AlignedRelativeControl requires aligned hashing without Adapt")
+		}
+		if cfg.TargetError <= 0 || math.IsNaN(cfg.TargetError) || math.IsInf(cfg.TargetError, 0) {
+			return nil, errors.New("TumblingWindowManager: aligned relative target error must be finite and positive")
+		}
+	}
 
 	if cfg.AlignedHashing {
 		if cfg.Row > CM_ROW_NO {
@@ -492,13 +589,13 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		if cfg.GlobalMinCMSCol == 0 {
 			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
 		}
-		if cfg.GlobalMinCMSCol < 0 || cfg.GlobalMinCMSCol%2 != 0 || cfg.GlobalMinCMSCol > 2*CM_COL_NO {
+		if cfg.GlobalMinCMSCol <= 0 || cfg.GlobalMinCMSCol%cfg.NumSubSketches != 0 || cfg.GlobalMinCMSCol > cfg.NumSubSketches*CM_COL_NO {
 			return nil, fmt.Errorf("TumblingWindowManager: invalid aligned GlobalMinCMSCol %d", cfg.GlobalMinCMSCol)
 		}
 		if cfg.MaxCol == 0 {
-			cfg.MaxCol = 2 * CM_COL_NO
+			cfg.MaxCol = cfg.NumSubSketches * CM_COL_NO
 		}
-		if cfg.MaxCol < 0 || cfg.MaxCol > 2*CM_COL_NO || cfg.MaxCol%2 != 0 {
+		if cfg.MaxCol <= 0 || cfg.MaxCol > cfg.NumSubSketches*CM_COL_NO || cfg.MaxCol%cfg.NumSubSketches != 0 {
 			return nil, fmt.Errorf("TumblingWindowManager: invalid aligned MaxCol %d", cfg.MaxCol)
 		}
 		if err := validateAlignedWindowCol(cfg.InitCol, &cfg); err != nil {
@@ -509,14 +606,14 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		if cfg.GlobalMinCMSCol <= 1 {
 			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
 		}
-		if cfg.GlobalMinCMSCol%2 != 0 {
-			cfg.GlobalMinCMSCol++
+		if remainder := cfg.GlobalMinCMSCol % cfg.NumSubSketches; remainder != 0 {
+			cfg.GlobalMinCMSCol += cfg.NumSubSketches - remainder
 		}
-		if cfg.MaxCol <= 0 || cfg.MaxCol > 2*CM_COL_NO {
-			cfg.MaxCol = 2 * CM_COL_NO
+		if cfg.MaxCol <= 0 || cfg.MaxCol > cfg.NumSubSketches*CM_COL_NO {
+			cfg.MaxCol = cfg.NumSubSketches * CM_COL_NO
 		}
-		if cfg.MaxCol%2 != 0 {
-			cfg.MaxCol--
+		if remainder := cfg.MaxCol % cfg.NumSubSketches; remainder != 0 {
+			cfg.MaxCol -= remainder
 		}
 		if cfg.GlobalMinCMSCol > cfg.MaxCol {
 			return nil, fmt.Errorf("TumblingWindowManager: GlobalMinCMSCol (%d) exceeds MaxCol (%d)", cfg.GlobalMinCMSCol, cfg.MaxCol)
@@ -534,8 +631,8 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 		if cfg.GlobalMinCMSCol <= 0 {
 			cfg.GlobalMinCMSCol = CM_MIN_COL_NO
 		}
-		if cfg.GlobalMinCMSCol%2 != 0 {
-			cfg.GlobalMinCMSCol++
+		if remainder := cfg.GlobalMinCMSCol % cfg.NumSubSketches; remainder != 0 {
+			cfg.GlobalMinCMSCol += cfg.NumSubSketches - remainder
 		}
 	}
 	if cfg.TargetError <= 0 {
@@ -547,7 +644,7 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.Key == nil {
 		cfg.Key = defaultKeyFunc
 	}
-	if cfg.Adapt == nil {
+	if cfg.Adapt == nil && !cfg.AlignedRelativeControl {
 		cfg.Adapt = targetErrController{
 			target:     cfg.TargetError,
 			growFactor: 2,
@@ -697,30 +794,47 @@ func (m *TumblingWindowManager) Free() error {
 	return firstErr
 }
 
-// normalizeCol forces col even and clamps it to [MinCol, MaxCol].
+// normalizeCol makes the combined width divisible by the sub-sketch count and
+// clamps it to [GlobalMinCMSCol, MaxCol].
 func normalizeCol(col int, cfg *TumblingConfig) int {
+	subSketches := cfg.NumSubSketches
+	if subSketches == 0 {
+		subSketches = 2
+	}
 	if col < cfg.GlobalMinCMSCol {
 		col = cfg.GlobalMinCMSCol
 	}
 	if col > cfg.MaxCol {
 		col = cfg.MaxCol
 	}
-	if col%2 != 0 {
-		col++
+	if remainder := col % subSketches; remainder != 0 {
+		col += subSketches - remainder
 	}
 	if col > cfg.MaxCol {
-		col -= 2
+		col -= subSketches
 	}
 	return col
 }
 
 func validateAlignedWindowCol(col int, cfg *TumblingConfig) error {
-	if col < cfg.GlobalMinCMSCol || col > cfg.MaxCol || col%2 != 0 {
-		return fmt.Errorf("TumblingWindowManager: aligned col %d is outside [%d, %d] or not divisible by 2", col, cfg.GlobalMinCMSCol, cfg.MaxCol)
+	if col < cfg.GlobalMinCMSCol || col > cfg.MaxCol || col%cfg.NumSubSketches != 0 {
+		return fmt.Errorf("TumblingWindowManager: aligned col %d is outside [%d, %d] or not divisible by %d", col, cfg.GlobalMinCMSCol, cfg.MaxCol, cfg.NumSubSketches)
 	}
-	_, err := alignedStepForRowWidth(cfg.Row, cfg.GlobalMinCMSCol/2, col/2)
+	_, err := alignedStepForRowWidth(cfg.Row, cfg.GlobalMinCMSCol/cfg.NumSubSketches, col/cfg.NumSubSketches)
 	if err != nil {
 		return fmt.Errorf("TumblingWindowManager: invalid aligned col %d: %w", col, err)
+	}
+	return nil
+}
+
+func validateAlignedWindowStep(step int, cfg *TumblingConfig) error {
+	maxStep := alignedMaxStep(cfg.Row, cfg.GlobalMinCMSCol/cfg.NumSubSketches)
+	if step < 0 || step > maxStep {
+		return fmt.Errorf("TumblingWindowManager: aligned step %d is outside [0, %d]", step, maxStep)
+	}
+	_, _, cells := alignedLayout(cfg.Row, cfg.GlobalMinCMSCol, step)
+	if cells > cfg.Row*cfg.MaxCol {
+		return fmt.Errorf("TumblingWindowManager: aligned step %d uses %d cells, exceeds %d", step, cells, cfg.Row*cfg.MaxCol)
 	}
 	return nil
 }

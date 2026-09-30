@@ -14,11 +14,35 @@ func mergeCountMinSketchesWithLatency(a *CountMinSketch, b CountMinSketch, timin
 	if a == nil {
 		return errors.New("self_mending: CountMinSketch merge got nil destination")
 	}
-	if a.col < b.col {
+	if !a.aligned && a.col < b.col {
 		return errors.New("self_mending: CountMinSketch merge requires destination col >= source col")
 	}
 	if err := validateMergeableCountMinSketchesIgnoringCol(*a, b); err != nil {
 		return err
+	}
+	if a.aligned {
+		if a.alignedStep < b.alignedStep {
+			return errors.New("self_mending: aligned merge requires destination step >= source step")
+		}
+		_ = measurePhase(timing, phaseCounterMerge, func() error {
+			for row := 0; row < a.row; row++ {
+				aBase, aWidth := a.rowLayout(row)
+				bBase, bWidth := b.rowLayout(row)
+				for col := 0; col < aWidth; col++ {
+					aIdx := aBase + col
+					bIdx := bBase + col%bWidth
+					a.pages[aIdx>>pageShift][aIdx&pageMask] += b.pages[bIdx>>pageShift][bIdx&pageMask]
+				}
+			}
+			return nil
+		})
+		if b.min_time < a.min_time {
+			a.min_time = b.min_time
+		}
+		if b.max_time > a.max_time {
+			a.max_time = b.max_time
+		}
+		return nil
 	}
 
 	var srcForDst []int
@@ -120,10 +144,20 @@ func efficientMergeWithLatency(sketches []SelfMendingCountMinSketch, timing *que
 	if len(sketches) == 0 {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
 	}
+	for i := 1; i < len(sketches); i++ {
+		if err := validateMergeableSelfMendingSketchesIgnoringCol(sketches[0], sketches[i]); err != nil {
+			return SelfMendingCountMinSketch{}, err
+		}
+	}
 
 	widest := sketches[0]
 	for _, s := range sketches[1:] {
-		if s.SubSketchCol() > widest.SubSketchCol() {
+		if step, aligned := s.alignedStep(); aligned {
+			widestStep, _ := widest.alignedStep()
+			if step > widestStep {
+				widest = s
+			}
+		} else if s.SubSketchCol() > widest.SubSketchCol() {
 			widest = s
 		}
 	}
@@ -193,6 +227,9 @@ func validateMergeableSelfMendingSketchesIgnoringCol(a, b SelfMendingCountMinSke
 }
 
 func validateMergeableCountMinSketchesIgnoringCol(a, b CountMinSketch) error {
+	if a.aligned != b.aligned {
+		return errors.New("self_mending: CountMinSketch merge requires matching hashing scheme")
+	}
 	if a.row != b.row {
 		return errors.New("self_mending: CountMinSketch merge requires matching row")
 	}

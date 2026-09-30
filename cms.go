@@ -61,6 +61,11 @@ type CountMinSketch struct {
 	// for a sketch's lifetime — independent of the current col — so that the segment a
 	// key routes to stays stable as the sketch is expanded. See routingSegment.
 	routing_depth uint
+
+	// alignedStep selects the opt-in row-by-row power-of-two layout. The existing
+	// uniform-column scheme remains the zero-value/default path.
+	aligned     bool
+	alignedStep int
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -180,7 +185,8 @@ func (s CountMinSketch) FreeCountSketch() error {
 // Row returns the number of rows (hash functions)
 func (s CountMinSketch) Row() int { return s.row }
 
-// Col returns the number of colums
+// Col returns the uniform row width for the default scheme, or the widest row
+// width for the aligned scheme. CellCount reports the exact aligned-scheme size.
 func (s CountMinSketch) Col() int { return s.col }
 
 // MinTime and MaxTime report the [MinTime, MaxTime) time span this sketch
@@ -225,6 +231,21 @@ var rowMul = [CM_ROW_NO]uint64{
 // row cheap integer multiplies. Callers pass a stack buffer so the hot path
 // stays allocation-free; pos must have length >= s.row.
 func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
+	if s.aligned {
+		level := s.alignedStep / s.row
+		expandedRows := s.alignedStep % s.row
+		for i := 0; i < s.row; i++ {
+			rowHash := (h ^ rowMul[i]) * rowMul[i]
+			bits := uint(level)
+			if i < expandedRows {
+				bits++
+			}
+			high := rowHash >> 32
+			segment := routingSegment(high, bits, s.routing_depth)
+			pos[i] = int(segment)*s.global_min_col + int(high%uint64(s.global_min_col))
+		}
+		return
+	}
 	for i := 0; i < s.row; i++ {
 		rowHash := (h ^ rowMul[i]) * rowMul[i]
 		pos[i] = s.columnFromHash(rowHash >> 32)
@@ -242,6 +263,14 @@ func (s CountMinSketch) cmProcessingAtPositions(pos []int, delta float64) {
 	// through an at/add helper would copy the value receiver on every cell and
 	// tank insert throughput.
 	pages := s.pages
+	if s.aligned {
+		for r := 0; r < s.row; r++ {
+			base, _ := s.rowLayout(r)
+			ci := base + pos[r]
+			pages[ci>>pageShift][ci&pageMask] += delta
+		}
+		return
+	}
 	col := s.col
 	rowBase := 0
 	for r := 0; r < s.row; r++ {
@@ -270,6 +299,9 @@ func (s CountMinSketch) CMProcessingWithHashResults(key string, delta float64) [
 	return pos
 }
 func (s *CountMinSketch) Expand(additionalSize int) error {
+	if s.aligned {
+		return errors.New("CountMinSketch Expand: use ExpandOneRow for aligned scheme")
+	}
 	if additionalSize < 0 {
 		return errors.New("CountMinSketch Expand: additionalSize should be non-negative")
 	}
@@ -354,7 +386,13 @@ func (s CountMinSketch) Clone() (CountMinSketch, error) {
 		return CountMinSketch{}, errors.New("self_mending: cannot clone uninitialized CountMinSketch")
 	}
 
-	clone, err := NewCountMinSketch(s.row, s.col, s.seed, s.global_min_col)
+	var clone CountMinSketch
+	var err error
+	if s.aligned {
+		clone, err = newAlignedCountMinSketchAtStep(s.row, s.seed, s.global_min_col, s.alignedStep)
+	} else {
+		clone, err = NewCountMinSketch(s.row, s.col, s.seed, s.global_min_col)
+	}
 	if err != nil {
 		return CountMinSketch{}, err
 	}
@@ -376,6 +414,20 @@ func (s CountMinSketch) Clone() (CountMinSketch, error) {
 // min estimator; taking the magnitude keeps it well-defined when a caller inserts
 // negative values (where no one-sided bound holds anyway).
 func (s CountMinSketch) estimate(pos []int) float64 {
+	if s.aligned {
+		pages := s.pages
+		res := math.MaxFloat64
+		bestIdx := 0
+		for r := 0; r < s.row; r++ {
+			base, _ := s.rowLayout(r)
+			idx := base + pos[r]
+			if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
+				res = a
+				bestIdx = idx
+			}
+		}
+		return pages[bestIdx>>pageShift][bestIdx&pageMask]
+	}
 	pages := s.pages
 	col := s.col
 	var res float64 = math.MaxFloat64
@@ -406,6 +458,14 @@ func (s CountMinSketch) EstimateString(key string) float64 {
 // them: see RangeEstimate.
 func (s CountMinSketch) addRowCells(pos []int, dst []float64) {
 	pages := s.pages
+	if s.aligned {
+		for r := 0; r < s.row; r++ {
+			base, _ := s.rowLayout(r)
+			ci := base + pos[r]
+			dst[r] += pages[ci>>pageShift][ci&pageMask]
+		}
+		return
+	}
 	col := s.col
 	rowBase := 0
 	for r := 0; r < s.row; r++ {

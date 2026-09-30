@@ -23,6 +23,9 @@ func mergeCountMinSketchesSameSize(a *CountMinSketch, b CountMinSketch) error {
 	if a.col != b.col {
 		return errors.New("self_mending: CountMinSketch merge requires matching col")
 	}
+	if a.n != b.n {
+		return errors.New("self_mending: CountMinSketch merge requires matching cell count")
+	}
 
 	for i := 0; i < a.n; i++ {
 		a.pages[i>>pageShift][i&pageMask] += b.pages[i>>pageShift][i&pageMask]
@@ -102,6 +105,11 @@ func mergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatency
 	if len(sketches) == 0 {
 		return SelfMendingCountMinSketch{}, errors.New("self_mending: Merge needs at least one sketch")
 	}
+	for i := 1; i < len(sketches); i++ {
+		if err := validateMergeableSelfMendingSketchesIgnoringCol(sketches[0], sketches[i]); err != nil {
+			return SelfMendingCountMinSketch{}, err
+		}
+	}
 
 	clones := make([]SelfMendingCountMinSketch, len(sketches))
 	for i := range sketches {
@@ -119,11 +127,25 @@ func mergeWithLatency(sketches []SelfMendingCountMinSketch, timing *queryLatency
 	}
 
 	sort.Slice(clones, func(i, j int) bool {
+		if step, aligned := clones[i].alignedStep(); aligned {
+			other, _ := clones[j].alignedStep()
+			return step > other
+		}
 		return clones[i].SubSketchCol() > clones[j].SubSketchCol()
 	})
 
 	targetSubCol := clones[0].SubSketchCol()
+	targetStep, aligned := clones[0].alignedStep()
 	for i := range clones {
+		if aligned {
+			if err := measurePhase(timing, phasePhysicalExpand, func() error {
+				return clones[i].expandAlignedToStep(targetStep)
+			}); err != nil {
+				freeSelfMendingSketchList(clones)
+				return SelfMendingCountMinSketch{}, err
+			}
+			continue
+		}
 		curSubCol := clones[i].SubSketchCol()
 		if curSubCol < targetSubCol {
 			if err := measurePhase(timing, phasePhysicalExpand, func() error {
@@ -175,13 +197,16 @@ func newEmptySelfMendingCountMinSketchLike(src SelfMendingCountMinSketch) (SelfM
 	totalCol := src.SubSketchCol() * numSubSketches
 	globalMinCMSCol := src.cm[0].global_min_col * numSubSketches
 
-	return NewSelfMeasuringCountMinSketchWithSubSketches(
+	step, aligned := src.alignedStep()
+	return newSelfMeasuringCountMinSketch(
 		src.Row(),
 		totalCol,
 		numSubSketches,
 		src.cm[0].seed,
 		src.splitSeed,
 		globalMinCMSCol,
+		aligned,
+		step,
 	)
 }
 
@@ -192,6 +217,9 @@ func freeSelfMendingSketchList(sketches []SelfMendingCountMinSketch) {
 }
 
 func validateMergeableCountMinSketches(a, b CountMinSketch) error {
+	if a.aligned != b.aligned || (a.aligned && a.alignedStep != b.alignedStep) {
+		return errors.New("self_mending: CountMinSketch merge requires matching hashing scheme and layout")
+	}
 	if a.row != b.row {
 		return errors.New("self_mending: CountMinSketch merge requires matching row count")
 	}

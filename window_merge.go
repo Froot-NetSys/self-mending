@@ -65,11 +65,11 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 		return WindowStats{}, false
 	}
 	var (
-		samples      uint64
-		weightedAvg  float64 // sum(WeightedAvgUnseenError * samples)
-		weightedEWMA float64 // sum(WeightedAvgEWMAUnseenError * samples)
-		maxCol, row  int
-		lastIndex    int64
+		samples               uint64
+		weightedAvg           float64 // sum(WeightedAvgUnseenError * samples)
+		weightedEWMA          float64 // sum(WeightedAvgEWMAUnseenError * samples)
+		maxCol, maxCells, row int
+		lastIndex             int64
 	)
 	for _, w := range wins {
 		samples += w.samples
@@ -77,8 +77,11 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 			weightedAvg += w.cms.WeightedAvgUnseenError() * float64(w.samples)
 			weightedEWMA += w.cms.WeightedAvgEWMAUnseenError() * float64(w.samples)
 		}
-		if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
+		if col := w.cms.EffectiveCol(); col > maxCol {
 			maxCol = col
+		}
+		if cells := w.cms.CellCount(); cells > maxCells {
+			maxCells = cells
 		}
 		row = w.cms.Row()
 		lastIndex = w.index
@@ -86,7 +89,7 @@ func (s *WindowedSeries) rangeStats(mint, maxt int64) (WindowStats, bool) {
 	// Col/Row describe the range's effective shape. Width varies per window under
 	// adaptation; report the widest (a merged sketch is at least as wide), which is
 	// also what an epsilon = e/(col/2) bound should use.
-	stats := WindowStats{Index: lastIndex, Col: maxCol, Row: row, Samples: samples}
+	stats := WindowStats{Index: lastIndex, Col: maxCol, Row: row, Cells: maxCells, Samples: samples}
 	if samples > 0 {
 		stats.WeightedAvgUnseenError = weightedAvg / float64(samples)
 		stats.WeightedAvgEWMAUnseenError = weightedEWMA / float64(samples)
@@ -172,7 +175,7 @@ func (s *WindowedSeries) topKWithLatency(k int, mint, maxt int64, timing *queryL
 				cand[key] = struct{}{}
 			}
 			sketches = append(sketches, w.cms)
-			if col := w.cms.SubSketchCol() * w.cms.NumSubSketches(); col > maxCol {
+			if col := w.cms.EffectiveCol(); col > maxCol {
 				maxCol = col
 			}
 		}

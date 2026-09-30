@@ -55,6 +55,35 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	seed uint64,
 	splitSeed uint32,
 	global_min_cms_col int) (SelfMendingCountMinSketch, error) {
+	return newSelfMeasuringCountMinSketch(row, col, numSubSketches, seed, splitSeed, global_min_cms_col, false, 0)
+}
+
+// NewAlignedSelfMeasuringCountMinSketch selects the opt-in aligned hashing scheme.
+// col has the same meaning as in NewSelfMeasuringCountMinSketch: the combined
+// per-row width across all sub-sketches. Each sub-sketch receives col/2 counters
+// per row. col must be exactly globalMinCMSCol * 2^k.
+func NewAlignedSelfMeasuringCountMinSketch(row, col int, seed uint64, splitSeed uint32, globalMinCMSCol int) (SelfMendingCountMinSketch, error) {
+	return NewAlignedSelfMeasuringCountMinSketchWithSubSketches(row, col, 2, seed, splitSeed, globalMinCMSCol)
+}
+
+// NewAlignedSelfMeasuringCountMinSketchWithSubSketches gives each aligned CMS
+// exactly col/numSubSketches counters per row.
+func NewAlignedSelfMeasuringCountMinSketchWithSubSketches(row, col, numSubSketches int, seed uint64, splitSeed uint32, globalMinCMSCol int) (SelfMendingCountMinSketch, error) {
+	return newSelfMeasuringCountMinSketch(row, col, numSubSketches, seed, splitSeed, globalMinCMSCol, true, -1)
+}
+
+// NewAlignedSelfMeasuringCountMinSketchAtStep creates a fresh aligned sketch at
+// an exact row-expansion step. Unlike the width constructors, it can represent
+// a mixed layout: at each step one more row is doubled in every sub-sketch.
+// Step zero starts with globalMinCMSCol/numSubSketches counters per row.
+func NewAlignedSelfMeasuringCountMinSketchAtStep(row, step, numSubSketches int, seed uint64, splitSeed uint32, globalMinCMSCol int) (SelfMendingCountMinSketch, error) {
+	if step < 0 {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch NewAligned: step must be non-negative")
+	}
+	return newSelfMeasuringCountMinSketch(row, globalMinCMSCol, numSubSketches, seed, splitSeed, globalMinCMSCol, true, step)
+}
+
+func newSelfMeasuringCountMinSketch(row, col, numSubSketches int, seed uint64, splitSeed uint32, global_min_cms_col int, aligned bool, alignedStep int) (SelfMendingCountMinSketch, error) {
 	if row <= 0 || col <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: row and col should be positive")
 	}
@@ -74,15 +103,34 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 	if global_min_cms_col%numSubSketches != 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: global_min_cms_col should be divisible by numSubSketches")
 	}
+	if aligned && global_min_cms_col/numSubSketches > CM_COL_NO {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch NewAligned: global minimum exceeds maximum row width")
+	}
 
-	subCol := col / numSubSketches
-	if subCol <= 0 {
+	subRowWidth := col / numSubSketches
+	if subRowWidth <= 0 {
 		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch New: col/numSubSketches should be positive")
 	}
 
+	if aligned && row > CM_ROW_NO {
+		return SelfMendingCountMinSketch{}, errors.New("SelfMendingCountMinSketch NewAligned: row exceeds maximum")
+	}
+	if aligned && alignedStep < 0 {
+		step, err := alignedStepForRowWidth(row, global_min_cms_col/numSubSketches, subRowWidth)
+		if err != nil {
+			return SelfMendingCountMinSketch{}, err
+		}
+		alignedStep = step
+	}
 	cms := make([]CountMinSketch, numSubSketches)
 	for i := 0; i < numSubSketches; i++ {
-		cm, err := NewCountMinSketch(row, subCol, seed, global_min_cms_col/numSubSketches)
+		var cm CountMinSketch
+		var err error
+		if aligned {
+			cm, err = newAlignedCountMinSketchAtStep(row, seed, global_min_cms_col/numSubSketches, alignedStep)
+		} else {
+			cm, err = NewCountMinSketch(row, subRowWidth, seed, global_min_cms_col/numSubSketches)
+		}
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = cms[j].FreeCountSketch()
@@ -109,7 +157,34 @@ func NewSelfMeasuringCountMinSketchWithSubSketches(
 
 func (s SelfMendingCountMinSketch) Row() int { return s.row }
 
+// SubSketchCol is the uniform width of each sub-sketch in the default scheme,
+// or its widest row width in the aligned scheme.
 func (s SelfMendingCountMinSketch) SubSketchCol() int { return s.subCol }
+
+// CellCount is the exact number of logical counters across all sub-sketches.
+func (s SelfMendingCountMinSketch) CellCount() int {
+	total := 0
+	for i := range s.cm {
+		total += s.cm[i].CellCount()
+	}
+	return total
+}
+
+// EffectiveCol is the ceiling of the average combined width per row. It equals
+// the usual total column count for the existing uniform-column scheme.
+func (s SelfMendingCountMinSketch) EffectiveCol() int {
+	if s.row == 0 {
+		return 0
+	}
+	return (s.CellCount() + s.row - 1) / s.row
+}
+
+func (s SelfMendingCountMinSketch) alignedStep() (int, bool) {
+	if len(s.cm) == 0 {
+		return 0, false
+	}
+	return s.cm[0].AlignedStep()
+}
 
 func (s SelfMendingCountMinSketch) NumSubSketches() int {
 	return len(s.cm)
@@ -445,13 +520,16 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 	totalCol := s.subCol * len(s.cm)
 
 	// TODO - This invocation induces an unnecessary allocation (of the underlying sub-sketches)!!!
-	clone, err := NewSelfMeasuringCountMinSketchWithSubSketches(
+	step, aligned := s.alignedStep()
+	clone, err := newSelfMeasuringCountMinSketch(
 		s.row,
 		totalCol,
 		len(s.cm),
 		s.cm[0].seed,
 		s.splitSeed,
 		globalMinCMSCol,
+		aligned,
+		step,
 	)
 	if err != nil {
 		return SelfMendingCountMinSketch{}, err
@@ -479,6 +557,9 @@ func (s SelfMendingCountMinSketch) Clone() (SelfMendingCountMinSketch, error) {
 }
 
 func (s *SelfMendingCountMinSketch) Expand(additionalSizeToSubSketch int) error {
+	if _, aligned := s.alignedStep(); aligned {
+		return errors.New("self_mending: use ExpandOneRow for aligned scheme")
+	}
 	if additionalSizeToSubSketch < 0 {
 		return errors.New("self_mending: Expand additionalSizeToSubSketch should be non-negative")
 	}
@@ -493,5 +574,32 @@ func (s *SelfMendingCountMinSketch) Expand(additionalSizeToSubSketch int) error 
 	}
 
 	s.subCol += additionalSizeToSubSketch
+	return nil
+}
+
+// ExpandOneRow doubles the next row in every sub-sketch at the same time.
+func (s *SelfMendingCountMinSketch) ExpandOneRow() error {
+	if _, aligned := s.alignedStep(); !aligned {
+		return errors.New("self_mending: ExpandOneRow requires aligned scheme")
+	}
+	for i := range s.cm {
+		if err := s.cm[i].ExpandOneRow(); err != nil {
+			return err
+		}
+	}
+	s.subCol = s.cm[0].Col()
+	return nil
+}
+
+func (s *SelfMendingCountMinSketch) expandAlignedToStep(target int) error {
+	if _, aligned := s.alignedStep(); !aligned {
+		return errors.New("self_mending: aligned scheme required")
+	}
+	for i := range s.cm {
+		if err := s.cm[i].expandAlignedToStep(target); err != nil {
+			return err
+		}
+	}
+	s.subCol = s.cm[0].Col()
 	return nil
 }

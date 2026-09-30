@@ -79,6 +79,12 @@ func (w *TumblingWindow) Estimate(key string) float64 {
 	return w.sketch.Estimate(key)
 }
 
+// CurrentPrecision estimates HH precision from the window's current counters
+// and detected candidates without closing the window or updating its policy.
+func (w *TumblingWindow) CurrentPrecision(threshold float64) float64 {
+	return EstimateHHPrecision(w.sketch, w.detectedKeys(threshold), threshold)
+}
+
 func (w *TumblingWindow) insert(key string, delta float64, threshold float64) {
 	if w.sketch.addAndEstimate(key, delta) > threshold {
 		w.candidates[key] = struct{}{}
@@ -143,7 +149,7 @@ func (s *WindowedSeries) closeCurrent() {
 	}
 	w := s.current
 	w.closed = true
-	w.precision = EstimateHHPrecision(w.sketch, w.detectedKeys(s.cfg.HHThreshold), s.cfg.HHThreshold)
+	w.precision = w.CurrentPrecision(s.cfg.HHThreshold)
 	s.lastPrecision, s.hasPrecision = w.precision, true
 	s.nextWidth = s.policy.NextWidth(w.Width(), w.precision)
 	s.closed = append(s.closed, w)

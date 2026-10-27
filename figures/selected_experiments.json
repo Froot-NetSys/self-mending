@@ -1,0 +1,167 @@
+{
+  "description": "The two selected HH precision/storage experiments. Paths are relative to the repository root.",
+  "shared_configuration": {
+    "rows": 5,
+    "self_subsketches": 4,
+    "self_variant": "regular cyclic aligned",
+    "self_controller": "scaled average relative unseen-error",
+    "initial_counters": 5120,
+    "minimum_counters": 640,
+    "maximum_counters": 20480,
+    "scream_precision_low": 0.8,
+    "scream_precision_high": 0.95,
+    "hash_seed": "0x10E568975F7EC963",
+    "split_seed": "0xABCDEF",
+    "window_success": "TP/(TP+FP) >= 0.80; strict heavy-hitter count > threshold",
+    "storage": "CMS counters + SCREAM internal tracked-key records; external evaluation maps excluded",
+    "fixed_matching": "five rows; total counters nearest multiple of five to self mean counters",
+    "target_selection": "Self-mending targets were selected through preliminary workload-specific sweeps."
+  },
+  "zipf_2_1p2_2": {
+    "exponents": [
+      2,
+      1.2,
+      2
+    ],
+    "windows_per_phase": 16,
+    "inserts_per_window": 100000,
+    "support": 7000000,
+    "seeds": [
+      73,
+      74,
+      75
+    ],
+    "self_target": 0.0005,
+    "hh_threshold": 250,
+    "fixed_total_counters": 1395,
+    "environment": {
+      "RUN_ZIPF_HH_PRECISION_COMPARE": "1"
+    },
+    "go_test_arguments": [
+      "test",
+      "./tests",
+      "-run",
+      "^TestZipfHHPrecisionComparison$",
+      "-count=1",
+      "-v",
+      "-timeout",
+      "10m"
+    ],
+    "log": "figures/zipf_2p0_1p2_2p0_16_windows_min128_hh_precision_fixed1395_results.txt",
+    "plots": [
+      "output/pdf/zipf_2p0_1p2_2p0_16_windows_hh_precision_self_target_0p0005_min128_fixed1395.pdf",
+      "output/pdf/zipf_2p0_1p2_2p0_16_windows_hh_precision_self_target_0p0005_min128_fixed1395.png"
+    ],
+    "results": {
+      "self_0.0005": {
+        "precision": 0.9341063690667237,
+        "recall": 1.0,
+        "cells": 1395.5555555555557,
+        "candidates": 0.0,
+        "entries": 1395.5555555555557,
+        "within": 139
+      },
+      "scream_p80_min128": {
+        "precision": 0.9234162115712439,
+        "recall": 1.0,
+        "cells": 1716.4583333333333,
+        "candidates": 64.23611111111111,
+        "entries": 1780.6944444444443,
+        "within": 132
+      },
+      "cms_fixed1395": {
+        "precision": 0.8847878828176584,
+        "recall": 1.0,
+        "cells": 1395.0,
+        "candidates": 0.0,
+        "entries": 1395.0,
+        "within": 96
+      }
+    },
+    "plot_arguments": [
+      "figures/plot_window_adaptation.py",
+      "--log",
+      "figures/zipf_2p0_1p2_2p0_16_windows_min128_hh_precision_fixed1395_results.txt"
+    ]
+  },
+  "mawi_centered11p1m": {
+    "source_page": "https://mawi.nezu.wide.ad.jp/mawi/samplepoint-F/2020/202001011400.html",
+    "source_pcap": "https://mawi.nezu.wide.ad.jp/mawi/samplepoint-F/2020/202001011400.pcap.gz",
+    "key_format": "IPv4/IPv6 five tuple from complete TCP/UDP/SCTP packet records; original packet order",
+    "source_key_offsets": [
+      14500000,
+      25600000
+    ],
+    "keys": 11100000,
+    "sha256": "4e2b7166cc2b9b826d44c583507c71f0ec65bd4cae37d43c1c2e971c21aea8a5",
+    "trace": "tmp/mawi-search/mawi-20200101-centered11p1m-keys.txt",
+    "inserts_per_window": 50000,
+    "windows": 222,
+    "self_target": 8e-05,
+    "hh_threshold": 20,
+    "fixed_total_counters": 10650,
+    "controller_initialization": "fresh managers with original 5120-counter allocation at retained-stream start; all adaptive methods share 640-counter minimum and 20480-counter maximum",
+    "main_broader_interval_one_based": [
+      69,
+      154
+    ],
+    "environment": {
+      "RUN_MAWI_HH_PRECISION_COMPARE": "1",
+      "HH_PRECISION_TRACE_KEYS": "tmp/mawi-search/mawi-20200101-centered11p1m-keys.txt"
+    },
+    "go_test_arguments": [
+      "test",
+      "./tests",
+      "-run",
+      "^TestMawiHHPrecisionComparison$",
+      "-count=1",
+      "-v",
+      "-timeout",
+      "10m"
+    ],
+    "log": "figures/mawi20200101_centered11p1m_n50k_hh20_fixed10650_results.txt",
+    "plots": [
+      "output/pdf/mawi_20200101_centered11p1m_hh20_self_target_0p00008_min128_fixed10650.pdf",
+      "output/pdf/mawi_20200101_centered11p1m_hh20_self_target_0p00008_min128_fixed10650.png"
+    ],
+    "results": {
+      "self_0.00008": {
+        "precision": 0.8816421056178785,
+        "recall": 1.0,
+        "cells": 10650.522522522522,
+        "candidates": 0.0,
+        "entries": 10650.522522522522,
+        "within": 198
+      },
+      "scream_p80_min128": {
+        "precision": 0.8610868250765599,
+        "recall": 1.0,
+        "cells": 12299.797297297297,
+        "candidates": 204.14414414414415,
+        "entries": 12503.941441441442,
+        "within": 193
+      },
+      "cms_fixed10650": {
+        "precision": 0.8607681192968025,
+        "recall": 1.0,
+        "cells": 10650.0,
+        "candidates": 0.0,
+        "entries": 10650.0,
+        "within": 168
+      }
+    },
+    "plot_arguments": [
+      "figures/plot_window_adaptation.py",
+      "--log",
+      "figures/mawi20200101_centered11p1m_n50k_hh20_fixed10650_results.txt",
+      "--stream-label",
+      "MAWI 5-tuple"
+    ],
+    "replications": "one real packet stream and one sketch hash seed; exploratory target selection"
+  },
+  "reproduction": {
+    "test_runner": "tests/window_adaptation_comparison_test.go",
+    "trace_extractor": "utils/pcapkeys.go",
+    "instructions": "See docs/window-adaptation-experiments.md."
+  }
+}

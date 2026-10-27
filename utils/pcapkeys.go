@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"compress/bzip2"
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
@@ -11,8 +12,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxCapturedPacket = 64 << 20
@@ -25,16 +28,26 @@ type packetFields struct {
 }
 
 func main() {
-	input := flag.String("in", "", "input .pcap or .pcap.gz file (required)")
+	input := flag.String("in", "", "input .pcap, .pcap.gz or .pcap.bz2 file (required)")
 	output := flag.String("out", "", "output text file (default: <input>.keys.txt)")
 	fieldsFlag := flag.String("fields", "five_tuple", "comma-separated key fields, or ip_pair/five_tuple")
 	separator := flag.String("separator", ",", "separator between key fields")
 	limit := flag.Uint64("limit", 0, "maximum keys to write; 0 writes all keys")
+	after := flag.String("after", "", "optional inclusive starting timestamp in RFC3339 format")
+	profileWindow := flag.Uint64("profile-window", 0, "log distinct keys, concentration and timestamps every N extracted keys; 0 disables")
 	flag.Parse()
 
 	if *input == "" {
 		flag.Usage()
 		os.Exit(2)
+	}
+	var start time.Time
+	if *after != "" {
+		var err error
+		start, err = time.Parse(time.RFC3339Nano, *after)
+		if err != nil {
+			fatal(fmt.Errorf("parse -after timestamp: %w", err))
+		}
 	}
 
 	fields, err := parseFieldList(*fieldsFlag)
@@ -60,7 +73,7 @@ func main() {
 	}
 	writer := bufio.NewWriterSize(out, 1<<20)
 
-	readPackets, written, unique, skipped, err := extractKeys(read, writer, fields, *separator, *limit)
+	readPackets, written, unique, skipped, err := extractKeys(read, writer, fields, *separator, *limit, start, *profileWindow)
 	if flushErr := writer.Flush(); err == nil {
 		err = flushErr
 	}
@@ -108,6 +121,7 @@ func parseFieldList(value string) ([]string, error) {
 
 func defaultOutputPath(input string) string {
 	path := strings.TrimSuffix(input, ".gz")
+	path = strings.TrimSuffix(path, ".bz2")
 	path = strings.TrimSuffix(path, ".pcap")
 	return path + ".keys.txt"
 }
@@ -130,6 +144,9 @@ func openCapture(path string) (io.Reader, func(), error) {
 		file.Close()
 		return nil, func() {}, fmt.Errorf("read capture: %w", err)
 	}
+	if magic[0] == 'B' && magic[1] == 'Z' {
+		return bzip2.NewReader(buffered), func() { _ = file.Close() }, nil
+	}
 	if magic[0] != 0x1f || magic[1] != 0x8b {
 		return buffered, func() { _ = file.Close() }, nil
 	}
@@ -145,8 +162,8 @@ func openCapture(path string) (io.Reader, func(), error) {
 	}, nil
 }
 
-func extractKeys(r io.Reader, w *bufio.Writer, fields []string, separator string, limit uint64) (readPackets, written, unique, skipped uint64, resultErr error) {
-	order, linkType, err := readPCAPHeader(r)
+func extractKeys(r io.Reader, w *bufio.Writer, fields []string, separator string, limit uint64, start time.Time, profileWindow uint64) (readPackets, written, unique, skipped uint64, resultErr error) {
+	order, linkType, timestampUnit, err := readPCAPHeader(r)
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
@@ -157,6 +174,11 @@ func extractKeys(r io.Reader, w *bufio.Writer, fields []string, separator string
 	header := make([]byte, 16)
 	var packet []byte
 	uniqueKeys := make(map[string]struct{})
+	var windowCounts map[string]uint64
+	var windowFirstSecond int64
+	if profileWindow > 0 {
+		windowCounts = make(map[string]uint64)
+	}
 	for limit == 0 || written < limit {
 		_, err := io.ReadFull(r, header)
 		if errors.Is(err, io.EOF) {
@@ -169,6 +191,16 @@ func extractKeys(r io.Reader, w *bufio.Writer, fields []string, separator string
 		capturedLength := order.Uint32(header[8:12])
 		if capturedLength > maxCapturedPacket {
 			return readPackets, written, uint64(len(uniqueKeys)), skipped, fmt.Errorf("invalid captured packet length %d", capturedLength)
+		}
+		packetSecond := int64(order.Uint32(header[:4]))
+		packetNanosecond := int64(order.Uint32(header[4:8])) * int64(timestampUnit)
+		if !start.IsZero() && time.Unix(packetSecond, packetNanosecond).Before(start) {
+			if _, err := io.CopyN(io.Discard, r, int64(capturedLength)); err != nil {
+				return readPackets, written, uint64(len(uniqueKeys)), skipped, fmt.Errorf("skip packet before start: %w", err)
+			}
+			readPackets++
+			skipped++
+			continue
 		}
 		if cap(packet) < int(capturedLength) {
 			packet = make([]byte, capturedLength)
@@ -194,27 +226,51 @@ func extractKeys(r io.Reader, w *bufio.Writer, fields []string, separator string
 			return readPackets, written, uint64(len(uniqueKeys)), skipped, fmt.Errorf("write key: %w", err)
 		}
 		uniqueKeys[key] = struct{}{}
+		if profileWindow > 0 {
+			if written%profileWindow == 0 {
+				windowFirstSecond = packetSecond
+			}
+			windowCounts[key]++
+		}
 		written++
+		if profileWindow > 0 && written%profileWindow == 0 {
+			counts := make([]uint64, 0, len(windowCounts))
+			for _, count := range windowCounts {
+				counts = append(counts, count)
+			}
+			sort.Slice(counts, func(i, j int) bool { return counts[i] > counts[j] })
+			var top10 uint64
+			for i := 0; i < len(counts) && i < 10; i++ {
+				top10 += counts[i]
+			}
+			fmt.Fprintf(os.Stderr, "PROFILE window=%d keys=%d distinct=%d top1_share=%.9g top10_share=%.9g first_unix=%d last_unix=%d\n", written/profileWindow-1, profileWindow, len(counts), float64(counts[0])/float64(profileWindow), float64(top10)/float64(profileWindow), windowFirstSecond, packetSecond)
+			windowCounts = make(map[string]uint64)
+		}
 	}
 	return readPackets, written, uint64(len(uniqueKeys)), skipped, nil
 }
 
-func readPCAPHeader(r io.Reader) (binary.ByteOrder, uint32, error) {
+func readPCAPHeader(r io.Reader) (binary.ByteOrder, uint32, time.Duration, error) {
 	header := make([]byte, 24)
 	if _, err := io.ReadFull(r, header); err != nil {
-		return nil, 0, fmt.Errorf("read PCAP header: %w", err)
+		return nil, 0, 0, fmt.Errorf("read PCAP header: %w", err)
 	}
 
 	var order binary.ByteOrder
+	timestampUnit := time.Microsecond
 	switch string(header[:4]) {
-	case "\xd4\xc3\xb2\xa1", "\x4d\x3c\xb2\xa1":
+	case "\xd4\xc3\xb2\xa1":
 		order = binary.LittleEndian
-	case "\xa1\xb2\xc3\xd4", "\xa1\xb2\x3c\x4d":
+	case "\xa1\xb2\xc3\xd4":
 		order = binary.BigEndian
+	case "\x4d\x3c\xb2\xa1":
+		order, timestampUnit = binary.LittleEndian, time.Nanosecond
+	case "\xa1\xb2\x3c\x4d":
+		order, timestampUnit = binary.BigEndian, time.Nanosecond
 	default:
-		return nil, 0, errors.New("input is not a classic PCAP file")
+		return nil, 0, 0, errors.New("input is not a classic PCAP file")
 	}
-	return order, order.Uint32(header[20:24]), nil
+	return order, order.Uint32(header[20:24]), timestampUnit, nil
 }
 
 func decodeEthernetPacket(packet []byte) (packetFields, bool) {

@@ -113,6 +113,22 @@ func EstimateHHPrecision(sketch *CountMinSketch, detectedKeys []string, threshol
 	if len(hhs) == 0 {
 		return 1
 	}
+	type counterGroup struct {
+		count       int
+		estimateSum float64
+	}
+	groups := make([]map[int]counterGroup, len(hhs[0].rows))
+	for row := range groups {
+		groups[row] = make(map[int]counterGroup)
+	}
+	for _, hh := range hhs {
+		for row, position := range hh.positions {
+			group := groups[row][position]
+			group.count++
+			group.estimateSum += hh.estimate
+			groups[row][position] = group
+		}
+	}
 
 	// Estimate the traffic of A: detected HHs with no other detected HH on
 	// their minimum counter. Debiasing mirrors SCREAM's reference
@@ -120,15 +136,8 @@ func EstimateHHPrecision(sketch *CountMinSketch, detectedKeys []string, threshol
 	var aEstimateSum float64
 	aCount := 0
 	for j := range hhs {
-		unaffected := true
 		row := hhs[j].minRow
-		for k := range hhs {
-			if k != j && hhs[k].positions[row] == hhs[j].positions[row] {
-				unaffected = false
-				break
-			}
-		}
-		if unaffected {
+		if groups[row][hhs[j].positions[row]].count == 1 {
 			aEstimateSum += hhs[j].estimate
 			aCount++
 		}
@@ -146,10 +155,9 @@ func EstimateHHPrecision(sketch *CountMinSketch, detectedKeys []string, threshol
 		product := 1.0
 		for row, counter := range hhs[j].rows {
 			collidingHHMass := 0.0
-			for k := range hhs {
-				if k != j && hhs[k].positions[row] == hhs[j].positions[row] {
-					collidingHHMass += hhs[k].estimate
-				}
+			group := groups[row][hhs[j].positions[row]]
+			if group.count > 1 {
+				collidingHHMass = group.estimateSum - hhs[j].estimate
 			}
 			margin := counter - collidingHHMass - threshold
 			if margin <= 0 {

@@ -79,6 +79,12 @@ func (w *TumblingWindow) Estimate(key string) float64 {
 	return w.sketch.Estimate(key)
 }
 
+// DetectedKeys returns retained candidates whose current estimates exceed the
+// threshold. It returns a new slice without exposing the candidate registry.
+func (w *TumblingWindow) DetectedKeys(threshold float64) []string {
+	return w.detectedKeys(threshold)
+}
+
 // CurrentPrecision estimates HH precision from the window's current counters
 // and detected candidates without closing the window or updating its policy.
 func (w *TumblingWindow) CurrentPrecision(threshold float64) float64 {

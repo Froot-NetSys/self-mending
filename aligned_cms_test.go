@@ -373,8 +373,11 @@ func TestAlignedRelativeErrControllerSelectsRowSteps(t *testing.T) {
 	}{
 		{name: "one row growth", error: 0.11, want: 4},
 		{name: "proportional growth", error: 0.2, want: 6},
-		{name: "hold", error: 0.07, want: 3},
-		{name: "shrink", error: 0.01, want: 0},
+		{name: "hold near target", error: 0.085, want: 3},
+		{name: "shrink one row", error: 0.06, want: 2},
+		{name: "hold when next row lacks headroom", error: 0.07, want: 3},
+		{name: "shrink multiple rows when well below target", error: 0.04, want: 1},
+		{name: "shrink far below target", error: 0.01, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stats := base
@@ -384,6 +387,26 @@ func TestAlignedRelativeErrControllerSelectsRowSteps(t *testing.T) {
 			}
 		})
 	}
+	wideController := controller
+	wideController.maxCol = 192
+	base.ScaledAvgRelativeUnseenError = 0.9
+	if got := wideController.NextStep(base); got != 12 {
+		t.Fatalf("large error next step = %d, want 12 at the maximum", got)
+	}
+	base.AlignedStep = 6
+	base.Cells = 144
+	base.ScaledAvgRelativeUnseenError = 0.01
+	if got := controller.NextStep(base); got != 3 {
+		t.Fatalf("half-size shrink next step = %d, want 3", got)
+	}
+	base.AlignedStep = 0
+	base.Cells = 36
+	base.ScaledAvgRelativeUnseenError = 0.01
+	if got := controller.NextStep(base); got != 0 {
+		t.Fatalf("minimum layout next step = %d, want 0", got)
+	}
+	base.AlignedStep = 3
+	base.Cells = 72
 	base.Samples = 0
 	base.ScaledAvgRelativeUnseenError = 1
 	if got := controller.NextStep(base); got != 3 {

@@ -16,8 +16,8 @@ import (
 // are inserted into the current window's sketch. When a sample crosses the
 // window boundary the current window is closed and a new one is opened. The new
 // window's size is chosen from the self-measured unseen error of the window
-// that just closed. AdaptPolicy chooses a uniform width; the aligned relative
-// controller chooses an exact row-expansion step. The row count and seeds stay
+// that just closed. AdaptPolicy chooses a uniform width; the aligned controllers
+// choose an exact row-expansion step. The row count and seeds stay
 // fixed so successive windows remain comparable.
 //
 // Closed windows are retained in a per-series ring buffer (Retain windows) so
@@ -68,6 +68,7 @@ type WindowStats struct {
 	WeightedAvgUnseenError       float64
 	WeightedAvgEWMAUnseenError   float64
 	ScaledAvgRelativeUnseenError float64 // the sketch's ScaledAvgRelative() measurement
+	ScaledAvgEWMAUnseenError     float64 // the sketch's ScaledAvgEWMA() measurement
 }
 
 // AdaptPolicy chooses the width (col) of the next window from the stats of the
@@ -150,9 +151,10 @@ func NewProportionalErrController(target, minFactor, maxFactor float64) AdaptPol
 
 // alignedRelativeErrController selects a valid mixed-row layout using the
 // window's scaled average relative unseen error.
-// Growth follows the error/target ratio, capped at four times the current
-// counter budget. Shrinkage retains the default controller's quarter-target
-// band and halves the desired budget. Both directions select exact row steps.
+// Growth follows the error/target ratio up to the configured maximum.
+// Shrinkage uses the same inverse-cell estimate with 20% target headroom.
+// It removes at most half the counters when far below target, at most 40%
+// when moderately below, and only one row step when near target.
 type alignedRelativeErrController struct {
 	target         float64
 	row            int
@@ -162,15 +164,26 @@ type alignedRelativeErrController struct {
 }
 
 func (c alignedRelativeErrController) NextStep(prev WindowStats) int {
+	return c.nextStep(prev, prev.ScaledAvgRelativeUnseenError)
+}
+
+// alignedEWMAErrController applies the aligned sizing rule to the scaled EWMA
+// unseen error, which has the same count unit as absolute query error.
+type alignedEWMAErrController struct{ alignedRelativeErrController }
+
+func (c alignedEWMAErrController) NextStep(prev WindowStats) int {
+	return c.alignedRelativeErrController.nextStep(prev, prev.ScaledAvgEWMAUnseenError)
+}
+
+func (c alignedRelativeErrController) nextStep(prev WindowStats, observed float64) int {
 	step := prev.AlignedStep
 	if prev.Samples == 0 {
 		return step
 	}
-	observed := prev.ScaledAvgRelativeUnseenError
 	desiredCells := float64(prev.Cells)
 	switch {
 	case observed > c.target:
-		desiredCells *= math.Min(4, observed/c.target)
+		desiredCells *= observed / c.target
 		maxStep := alignedMaxStep(c.row, c.globalMinCol/c.numSubSketches)
 		next := step
 		for candidate := step + 1; candidate <= maxStep; candidate++ {
@@ -184,15 +197,24 @@ func (c alignedRelativeErrController) NextStep(prev WindowStats) int {
 			}
 		}
 		return next
-	case observed < c.target*0.25:
-		desiredCells /= 2
+	case observed < c.target*0.8:
+		minFraction := 0.6
+		if observed < c.target*0.25 {
+			minFraction = 0.5
+		}
+		minCells := math.Max(desiredCells*minFraction, desiredCells*observed/(c.target*0.8))
+		next := step
 		for candidate := step - 1; candidate >= 0; candidate-- {
 			_, _, cells := alignedLayout(c.row, c.globalMinCol, candidate)
-			if float64(cells) <= desiredCells {
-				return candidate
+			if float64(cells) < minCells {
+				break
+			}
+			next = candidate
+			if observed >= c.target*0.5 {
+				break
 			}
 		}
-		return 0
+		return next
 	default:
 		return step
 	}
@@ -210,9 +232,9 @@ type TumblingConfig struct {
 	SplitSeed      uint32 // seed routing keys between sub-sketches
 
 	InitCol int // combined per-row width of the first window; must be > 0
-	MaxCol  int // uniform width cap; aligned relative mode caps cells at Row*MaxCol
+	MaxCol  int // uniform width cap; aligned controllers cap cells at Row*MaxCol
 
-	TargetError float64 // target weighted unseen error by default; scaled relative target with AlignedRelativeControl
+	TargetError float64 // target weighted unseen error by default; scaled relative or scaled EWMA with the matching aligned controller
 
 	Retain int // number of closed windows kept queryable per series (>= 0)
 
@@ -224,6 +246,7 @@ type TumblingConfig struct {
 	GlobalMinCMSCol        int
 	AlignedHashing         bool // opt in to global-min * 2^k row widths and row-at-a-time growth
 	AlignedRelativeControl bool // use ScaledAvgRelative() to choose exact aligned row steps
+	AlignedEWMAControl     bool // use ScaledAvgEWMA() to choose exact aligned row steps
 
 	Key        KeyFunc     // nil => defaultKeyFunc (formats val)
 	Weight     WeightFunc  // nil => defaultWeightFunc (1 per insertion, i.e. counts)
@@ -311,6 +334,7 @@ func (w *TumblingWindow) stats() WindowStats {
 		WeightedAvgUnseenError:       avgUnseen,
 		WeightedAvgEWMAUnseenError:   w.cms.WeightedAvgEWMAUnseenError(),
 		ScaledAvgRelativeUnseenError: w.cms.ScaledAvgRelative(),
+		ScaledAvgEWMAUnseenError:     w.cms.ScaledAvgEWMA(),
 	}
 }
 
@@ -344,7 +368,7 @@ func (s *WindowedSeries) openWindow(index int64, col int) error {
 	var cms SelfMendingCountMinSketch
 	var err error
 	if s.cfg.AlignedHashing {
-		if s.cfg.AlignedRelativeControl && s.hasNextAlignedStep {
+		if (s.cfg.AlignedRelativeControl || s.cfg.AlignedEWMAControl) && s.hasNextAlignedStep {
 			if err = validateAlignedWindowStep(s.nextAlignedStep, s.cfg); err != nil {
 				return err
 			}
@@ -389,13 +413,18 @@ func (s *WindowedSeries) closeCurrent() error {
 		return nil
 	}
 	stats := s.cur.stats()
-	if s.cfg.AlignedRelativeControl {
+	if s.cfg.AlignedRelativeControl || s.cfg.AlignedEWMAControl {
 		controller := alignedRelativeErrController{
 			target: s.cfg.TargetError, row: s.cfg.Row,
 			globalMinCol: s.cfg.GlobalMinCMSCol, maxCol: s.cfg.MaxCol,
 			numSubSketches: s.cfg.NumSubSketches,
 		}
-		nextStep := controller.NextStep(stats)
+		var nextStep int
+		if s.cfg.AlignedEWMAControl {
+			nextStep = (alignedEWMAErrController{controller}).NextStep(stats)
+		} else {
+			nextStep = controller.NextStep(stats)
+		}
 		if err := validateAlignedWindowStep(nextStep, s.cfg); err != nil {
 			return err
 		}
@@ -573,12 +602,15 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.NumSubSketches < 0 {
 		return nil, errors.New("TumblingWindowManager: NumSubSketches must be positive")
 	}
-	if cfg.AlignedRelativeControl {
+	if cfg.AlignedRelativeControl && cfg.AlignedEWMAControl {
+		return nil, errors.New("TumblingWindowManager: choose one aligned error controller")
+	}
+	if cfg.AlignedRelativeControl || cfg.AlignedEWMAControl {
 		if !cfg.AlignedHashing || cfg.Adapt != nil {
-			return nil, errors.New("TumblingWindowManager: AlignedRelativeControl requires aligned hashing without Adapt")
+			return nil, errors.New("TumblingWindowManager: aligned error control requires aligned hashing without Adapt")
 		}
 		if cfg.TargetError <= 0 || math.IsNaN(cfg.TargetError) || math.IsInf(cfg.TargetError, 0) {
-			return nil, errors.New("TumblingWindowManager: aligned relative target error must be finite and positive")
+			return nil, errors.New("TumblingWindowManager: aligned target error must be finite and positive")
 		}
 	}
 
@@ -644,7 +676,7 @@ func NewTumblingWindowManager(cfg TumblingConfig) (*TumblingWindowManager, error
 	if cfg.Key == nil {
 		cfg.Key = defaultKeyFunc
 	}
-	if cfg.Adapt == nil && !cfg.AlignedRelativeControl {
+	if cfg.Adapt == nil && !cfg.AlignedRelativeControl && !cfg.AlignedEWMAControl {
 		cfg.Adapt = targetErrController{
 			target:     cfg.TargetError,
 			growFactor: 2,

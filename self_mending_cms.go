@@ -313,7 +313,7 @@ func RangeEstimate(key string, sketches []SelfMendingCountMinSketch) float64 {
 	acc, pos := accBuf[:row], posBuf[:row]
 
 	for i := range sketches {
-		sub := sketches[i].cm[idx]
+		sub := &sketches[i].cm[idx]
 		sub.positionFromBase(h, pos)
 		sub.addRowCells(pos, acc)
 	}

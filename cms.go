@@ -66,6 +66,12 @@ type CountMinSketch struct {
 	// uniform-column scheme remains the zero-value/default path.
 	aligned     bool
 	alignedStep int
+
+	// Aligned scheme only, filled by fillAlignedCache from alignedStep: per row,
+	// the cell offset where the row starts and the number of routing bits
+	// (level, plus one for an expanded row).
+	alignedRowBase [CM_ROW_NO]int
+	alignedRowBits [CM_ROW_NO]uint
 }
 
 // goldenRatio64 is the 64-bit golden-ratio odd constant used as a finalizer to
@@ -93,7 +99,7 @@ func indexLevel(col, global_min_col int) (base_size int, base_bits uint) {
 //
 // Important: h is treated as a 32-bit hash value because positionFromBase passes
 // rowHash >> 32 into this method.
-func (s CountMinSketch) columnFromHash(h uint64) int {
+func (s *CountMinSketch) columnFromHash(h uint64) int {
 	offset := int(h % uint64(s.global_min_col))
 
 	baseSegment := int(routingSegment(h, s.index_base_bits, s.routing_depth))
@@ -207,7 +213,7 @@ func (s *CountMinSketch) SetTimeRange(minTime, maxTime int64) {
 // 64-bit value, so a key is hashed exactly once per operation. No finalizer mix
 // is needed here: xxhash already avalanches, and every consumer (positionFromBase,
 // splitFromHash) applies its own distinct multiply.
-func (s CountMinSketch) baseHash(key string) uint64 {
+func (s *CountMinSketch) baseHash(key string) uint64 {
 	return xxhash.Sum64String(key) ^ s.seed
 }
 
@@ -230,18 +236,17 @@ var rowMul = [CM_ROW_NO]uint64{
 // expensive part (hashing the key string) happens once in baseHash; this is just
 // row cheap integer multiplies. Callers pass a stack buffer so the hot path
 // stays allocation-free; pos must have length >= s.row.
-func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
+//
+// The per-key hot path (baseHash, positionFromBase, columnFromHash,
+// cmProcessingAtPositions, estimate, addRowCells) uses pointer receivers so a
+// call does not copy the whole CountMinSketch struct; exported methods keep
+// their value receivers.
+func (s *CountMinSketch) positionFromBase(h uint64, pos []int) {
 	if s.aligned {
-		level := s.alignedStep / s.row
-		expandedRows := s.alignedStep % s.row
 		for i := 0; i < s.row; i++ {
 			rowHash := (h ^ rowMul[i]) * rowMul[i]
-			bits := uint(level)
-			if i < expandedRows {
-				bits++
-			}
 			high := rowHash >> 32
-			segment := routingSegment(high, bits, s.routing_depth)
+			segment := routingSegment(high, s.alignedRowBits[i], s.routing_depth)
 			pos[i] = int(segment)*s.global_min_col + int(high%uint64(s.global_min_col))
 		}
 		return
@@ -253,20 +258,19 @@ func (s CountMinSketch) positionFromBase(h uint64, pos []int) {
 }
 
 // position writes the per-row column index for key into pos[:s.row].
-func (s CountMinSketch) position(key string, pos []int) {
+func (s *CountMinSketch) position(key string, pos []int) {
 	s.positionFromBase(s.baseHash(key), pos)
 }
 
 // cmProcessingAtPositions adds delta to the cell of each row named by pos.
-func (s CountMinSketch) cmProcessingAtPositions(pos []int, delta float64) {
+func (s *CountMinSketch) cmProcessingAtPositions(pos []int, delta float64) {
 	// Hoist the page table into a local and index the pages directly: going
 	// through an at/add helper would copy the value receiver on every cell and
 	// tank insert throughput.
 	pages := s.pages
 	if s.aligned {
 		for r := 0; r < s.row; r++ {
-			base, _ := s.rowLayout(r)
-			ci := base + pos[r]
+			ci := s.alignedRowBase[r] + pos[r]
 			pages[ci>>pageShift][ci&pageMask] += delta
 		}
 		return
@@ -413,14 +417,13 @@ func (s CountMinSketch) Clone() (CountMinSketch, error) {
 // non-negative deltas the one-sided error bound assumes, that is the classic
 // min estimator; taking the magnitude keeps it well-defined when a caller inserts
 // negative values (where no one-sided bound holds anyway).
-func (s CountMinSketch) estimate(pos []int) float64 {
+func (s *CountMinSketch) estimate(pos []int) float64 {
 	if s.aligned {
 		pages := s.pages
 		res := math.MaxFloat64
 		bestIdx := 0
 		for r := 0; r < s.row; r++ {
-			base, _ := s.rowLayout(r)
-			idx := base + pos[r]
+			idx := s.alignedRowBase[r] + pos[r]
 			if a := AbsFloat64(pages[idx>>pageShift][idx&pageMask]); a < res {
 				res = a
 				bestIdx = idx
@@ -456,12 +459,11 @@ func (s CountMinSketch) EstimateString(key string) float64 {
 // addRowCells accumulates this sketch's cell for each row named by pos into
 // dst[r]. It is how a key is scored across several sketches without merging
 // them: see RangeEstimate.
-func (s CountMinSketch) addRowCells(pos []int, dst []float64) {
+func (s *CountMinSketch) addRowCells(pos []int, dst []float64) {
 	pages := s.pages
 	if s.aligned {
 		for r := 0; r < s.row; r++ {
-			base, _ := s.rowLayout(r)
-			ci := base + pos[r]
+			ci := s.alignedRowBase[r] + pos[r]
 			dst[r] += pages[ci>>pageShift][ci&pageMask]
 		}
 		return

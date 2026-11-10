@@ -68,7 +68,7 @@ func newAlignedCountMinSketchAtStep(row int, seed uint64, globalMin int, step in
 		clear(p)
 		pages = append(pages, p)
 	}
-	return CountMinSketch{
+	s := CountMinSketch{
 		row:            row,
 		col:            maxWidth,
 		n:              cells,
@@ -78,7 +78,25 @@ func newAlignedCountMinSketchAtStep(row int, seed uint64, globalMin int, step in
 		routing_depth:  routingDepth(globalMin),
 		aligned:        true,
 		alignedStep:    step,
-	}, nil
+	}
+	s.fillAlignedCache()
+	return s, nil
+}
+
+// fillAlignedCache precomputes, per row, what the insert/estimate hot path would
+// otherwise derive from alignedStep with a division and a modulo on every row
+// of every call: the row's base cell offset and its routing bit count. Every
+// change to alignedStep must call it, or positions and cells go stale.
+func (s *CountMinSketch) fillAlignedCache() {
+	level := s.alignedStep / s.row
+	expandedRows := s.alignedStep % s.row
+	for r := 0; r < s.row; r++ {
+		s.alignedRowBase[r], _ = s.rowLayout(r)
+		s.alignedRowBits[r] = uint(level)
+		if r < expandedRows {
+			s.alignedRowBits[r]++
+		}
+	}
 }
 
 func (s CountMinSketch) rowLayout(r int) (base, width int) {
@@ -144,6 +162,7 @@ func (s *CountMinSketch) expandAlignedToStep(target int) error {
 	s.pages = newPages
 	s.n = newN
 	s.alignedStep = target
+	s.fillAlignedCache()
 	s.col = baseWidth
 	if expandedRows > 0 {
 		s.col *= 2

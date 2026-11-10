@@ -1,6 +1,9 @@
 package self_mending
 
-import "errors"
+import (
+	"errors"
+	"math/bits"
+)
 
 // In the aligned scheme, step = level*row + expandedRows. At a level's base
 // width, the first expandedRows rows have doubled; the remaining rows have not.
@@ -83,19 +86,15 @@ func newAlignedCountMinSketchAtStep(row int, seed uint64, globalMin int, step in
 	return s, nil
 }
 
-// fillAlignedCache precomputes, per row, what the insert/estimate hot path would
-// otherwise derive from alignedStep with a division and a modulo on every row
-// of every call: the row's base cell offset and its routing bit count. Every
-// change to alignedStep must call it, or positions and cells go stale.
+// fillAlignedCache precomputes, from rowLayout, what the insert/estimate hot
+// path would otherwise recompute on every row of every call: the row's base cell
+// offset and its routing bit count (log2 of its width over the global minimum).
+// Every change to alignedStep must call it, or positions and cells go stale.
 func (s *CountMinSketch) fillAlignedCache() {
-	level := s.alignedStep / s.row
-	expandedRows := s.alignedStep % s.row
 	for r := 0; r < s.row; r++ {
-		s.alignedRowBase[r], _ = s.rowLayout(r)
-		s.alignedRowBits[r] = uint(level)
-		if r < expandedRows {
-			s.alignedRowBits[r]++
-		}
+		base, width := s.rowLayout(r)
+		s.alignedRowBase[r] = base
+		s.alignedRowBits[r] = uint(bits.TrailingZeros(uint(width / s.global_min_col)))
 	}
 }
 

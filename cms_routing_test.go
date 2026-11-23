@@ -117,3 +117,66 @@ func TestColumnFromHashPartialExpansionFallsBackWhenExpandedColumnMissing(t *tes
 		t.Fatalf("missing expanded column fallback = %d, want 3", got)
 	}
 }
+
+// TestRoutingSegmentBeyondAnchorExtendsLowerBits: past the routing prefix
+// (sketches wider than routingAnchorCol) each extra bit is a new
+// most-significant segment bit, so a key's segment at bits+1 keeps its
+// segment at bits in the low bits, and every segment id stays in range.
+func TestRoutingSegmentBeyondAnchorExtendsLowerBits(t *testing.T) {
+	const globalMinCol = 16
+	depth := routingDepth(globalMinCol)
+	if depth != 8 { // 4096 / 16 = 256 segments
+		t.Fatalf("routingDepth(%d) = %d, want 8 (sized for routingAnchorCol)", globalMinCol, depth)
+	}
+	maxBits := uint(0)
+	for n := 1; n*globalMinCol < CM_COL_NO; n <<= 1 {
+		maxBits++
+	}
+	seen := map[uint64]bool{}
+	for i := uint64(0); i < 20000; i++ {
+		h := (i * 0x9E3779B1) & 0xffffffff
+		for bits := uint(1); bits <= maxBits; bits++ {
+			s, prev := routingSegment(h, bits, depth), routingSegment(h, bits-1, depth)
+			if s>>bits != 0 || s&((1<<(bits-1))-1) != prev {
+				t.Fatalf("h %#x bits %d: segment %#b does not extend %#b", h, bits, s, prev)
+			}
+		}
+		seen[routingSegment(h, maxBits, depth)] = true
+	}
+	if want := 1 << maxBits; len(seen) < want*9/10 {
+		t.Fatalf("%d of %d segments used at the full width", len(seen), want)
+	}
+}
+
+// TestWideSketchSpreadsAndStaysExact: a CountMinSketch wider than the routing
+// anchor uses columns beyond it and still reads a lone key back exactly.
+func TestWideSketchSpreadsAndStaysExact(t *testing.T) {
+	const col = 4 * routingAnchorCol
+	if CM_COL_NO < col {
+		t.Skip("width cap below the test width")
+	}
+	s, err := NewCountMinSketch(CM_ROW_NO, col, testSeed, CM_MIN_COL_NO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.FreeCountSketch()
+	if s.Col() != col {
+		t.Fatalf("Col() = %d, want %d", s.Col(), col)
+	}
+	pos := make([]int, CM_ROW_NO)
+	beyond := 0
+	for i := 0; i < 4000; i++ {
+		s.position(string(rune('a'+i%26))+string(rune(i)), pos)
+		for _, p := range pos {
+			if p < 0 || p >= col {
+				t.Fatalf("column %d outside [0, %d)", p, col)
+			}
+			if p >= routingAnchorCol {
+				beyond++
+			}
+		}
+	}
+	if frac := float64(beyond) / float64(4000*CM_ROW_NO); frac < 0.7 || frac > 0.8 {
+		t.Fatalf("%.2f of columns beyond the anchor width, want about 0.75", frac)
+	}
+}

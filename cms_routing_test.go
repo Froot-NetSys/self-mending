@@ -133,7 +133,7 @@ func TestRoutingSegmentBeyondAnchorExtendsLowerBits(t *testing.T) {
 		maxBits++
 	}
 	seen := map[uint64]bool{}
-	for i := uint64(0); i < 20000; i++ {
+	for i := uint64(0); i < 4<<maxBits; i++ { // ~98% of segments expected
 		h := (i * 0x9E3779B1) & 0xffffffff
 		for bits := uint(1); bits <= maxBits; bits++ {
 			s, prev := routingSegment(h, bits, depth), routingSegment(h, bits-1, depth)

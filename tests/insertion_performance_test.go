@@ -129,20 +129,20 @@ func screamBenchmarkFactory() (insertionBenchmarkSketch, error) {
 	if err != nil {
 		return insertionBenchmarkSketch{}, err
 	}
-	var lastPrecision float64
 	return insertionBenchmarkSketch{
 		insert: func(key string, delta float64) {
 			currentKey = key
 			if err := manager.Insert("benchmark", 0, delta); err != nil {
 				panic(err)
 			}
+		},
+		measurement: func() float64 {
 			window, ok := manager.CurrentWindow("benchmark")
 			if !ok {
 				panic("SCREAM benchmark has no current window")
 			}
-			lastPrecision = window.CurrentPrecision(screamHHThreshold)
+			return window.CurrentPrecision(screamHHThreshold)
 		},
-		measurement: func() float64 { return lastPrecision },
 		candidateCount: func() int {
 			window, ok := manager.CurrentWindow("benchmark")
 			if !ok {
@@ -159,17 +159,16 @@ func imc21BenchmarkFactory() (insertionBenchmarkSketch, error) {
 	if err != nil {
 		return insertionBenchmarkSketch{}, err
 	}
-	var lastBound float64
 	return insertionBenchmarkSketch{
-		insert: func(key string, delta float64) {
-			sketch.Add(key, delta)
-			lastBound, err = imc21.ErrorBound(sketch, imc21Delta)
+		insert: sketch.Add,
+		measurement: func() float64 {
+			bound, err := imc21.ErrorBound(sketch, imc21Delta)
 			if err != nil {
 				panic(err)
 			}
+			return bound
 		},
-		measurement: func() float64 { return lastBound },
-		close:       func() error { return nil },
+		close: func() error { return nil },
 	}, nil
 }
 
@@ -211,7 +210,8 @@ func streamName() string {
 	return "uniform"
 }
 
-func BenchmarkInsertionPerformance(b *testing.B) {
+func insertionBenchmarkStream(b *testing.B) []string {
+	b.Helper()
 	if benchmarkSubSketches < 2 {
 		b.Fatal("at least two sub-sketches are required")
 	}
@@ -228,14 +228,18 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 		b.Fatal("stream size must be a power of two")
 	}
 
-	stream := makeBenchmarkStream()
-	mask := len(stream) - 1
+	return makeBenchmarkStream()
+}
+
+func BenchmarkInsertionPerformance(b *testing.B) {
+	stream := insertionBenchmarkStream(b)
 	distribution := streamName()
 	subSketchName := "subsketches=" + strconv.Itoa(benchmarkSubSketches)
 
 	benchmarkCases := []struct {
-		name      string
-		newSketch func() (insertionBenchmarkSketch, error)
+		name             string
+		newSketch        func() (insertionBenchmarkSketch, error)
+		measurementEvery int
 	}{
 		{
 			name:      distribution + "/regular/" + subSketchName,
@@ -288,36 +292,95 @@ func BenchmarkInsertionPerformance(b *testing.B) {
 			newSketch: randomProbeBenchmarkFactory,
 		},
 		{
-			name:      distribution + "/scream-hh-precision",
-			newSketch: screamBenchmarkFactory,
+			name:             distribution + "/scream-hh-precision",
+			newSketch:        screamBenchmarkFactory,
+			measurementEvery: 1,
 		},
 		{
-			name:      distribution + "/imc21-error-bound",
-			newSketch: imc21BenchmarkFactory,
+			name:             distribution + "/imc21-error-bound",
+			newSketch:        imc21BenchmarkFactory,
+			measurementEvery: 1,
 		},
 	}
 
 	for _, benchmarkCase := range benchmarkCases {
 		b.Run(benchmarkCase.name, func(b *testing.B) {
-			sketch, err := benchmarkCase.newSketch()
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() {
-				_ = sketch.close()
-			})
-
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				sketch.insert(stream[i&mask], 1)
-			}
-
-			b.StopTimer()
-			measurementSink = sketch.measurement()
-			if sketch.candidateCount != nil {
-				b.ReportMetric(float64(sketch.candidateCount()), "candidates")
-			}
+			runInsertionBenchmark(b, stream, benchmarkCase.newSketch, benchmarkCase.measurementEvery)
 		})
+	}
+}
+
+// Use a fixed -benchtime (for example 100000x) so all methods and intervals
+// see the same stream prefix and SCREAM tracks the same set of candidates.
+func BenchmarkInsertionMeasurementCadence(b *testing.B) {
+	stream := insertionBenchmarkStream(b)
+	distribution := streamName()
+	b.Run(distribution+"/cyclic-interleaved", func(b *testing.B) {
+		runInsertionBenchmark(b, stream, groupedBenchmarkFactory(sm.NewCyclicInterleavedSelfMendingCountMinSketch), 0)
+	})
+	b.Run(distribution+"/random-probe", func(b *testing.B) {
+		runInsertionBenchmark(b, stream, randomProbeBenchmarkFactory, 0)
+	})
+	for _, method := range []struct {
+		name      string
+		newSketch func() (insertionBenchmarkSketch, error)
+	}{
+		{"scream-hh-precision", screamBenchmarkFactory},
+		{"imc21-error-bound", imc21BenchmarkFactory},
+	} {
+		for _, every := range []int{1, 10, 100, 1000, 10000} {
+			b.Run(distribution+"/"+method.name+"/every="+strconv.Itoa(every), func(b *testing.B) {
+				runInsertionBenchmark(b, stream, method.newSketch, every)
+			})
+		}
+	}
+}
+
+// A zero interval uses the sketch's built-in per-insertion probing and reads
+// its accumulated signal after timing. A positive interval times fresh
+// measurement calls after insertions K, 2K, and so on.
+func runInsertionBenchmark(b *testing.B, stream []string, newSketch func() (insertionBenchmarkSketch, error), measurementEvery int) {
+	b.Helper()
+	sketch, err := newSketch()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		_ = sketch.close()
+	})
+
+	mask := len(stream) - 1
+	var lastMeasurement float64
+	measurements := 0
+	b.ReportAllocs()
+	b.ResetTimer()
+	if measurementEvery == 0 {
+		for i := 0; i < b.N; i++ {
+			sketch.insert(stream[i&mask], 1)
+		}
+	} else {
+		nextMeasurement := measurementEvery
+		for i := 0; i < b.N; i++ {
+			sketch.insert(stream[i&mask], 1)
+			if i+1 == nextMeasurement {
+				lastMeasurement = sketch.measurement()
+				measurements++
+				nextMeasurement += measurementEvery
+			}
+		}
+	}
+	b.StopTimer()
+
+	if measurementEvery == 0 {
+		lastMeasurement = sketch.measurement()
+	} else {
+		if want := b.N / measurementEvery; measurements != want {
+			b.Fatalf("got %d measurements after %d insertions, want %d", measurements, b.N, want)
+		}
+		b.ReportMetric(float64(measurements), "measurements")
+	}
+	measurementSink = lastMeasurement
+	if sketch.candidateCount != nil {
+		b.ReportMetric(float64(sketch.candidateCount()), "candidates")
 	}
 }

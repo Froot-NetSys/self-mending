@@ -36,6 +36,8 @@ go.work.sum
 !/figures/requirements.txt
 !/figures/zipf_2p0_1p2_2p0_16_windows_min128_hh_precision_fixed1395_results.txt
 !/figures/mawi20200101_centered11p1m_n50k_hh20_fixed10650_results.txt
+!/figures/zipf_window_error_results.txt
+!/figures/mawi_window_error_results.txt
 /figures/*.csv
 /output/pdf/
 /tests/insertion_performance*.csv

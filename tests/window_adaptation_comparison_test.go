@@ -69,6 +69,8 @@ type hhPrecisionConfig struct {
 	fixedWidth       int
 }
 
+type windowComparisonRunner func(*testing.T, hhPrecisionConfig, []int64, []string, func(int64, func(string, int)) error)
+
 // The two opt-in workloads reproduce figures/selected_experiments.json.
 // Reporting maps for self-mending and fixed CMS belong to the evaluation
 // harness; only SCREAM's controller needs to retain candidate keys.
@@ -76,12 +78,17 @@ func TestZipfHHPrecisionComparison(t *testing.T) {
 	if os.Getenv("RUN_ZIPF_HH_PRECISION_COMPARE") != "1" {
 		t.Skip("set RUN_ZIPF_HH_PRECISION_COMPARE=1 to run the selected Zipf experiment")
 	}
+	runSelectedZipfComparison(t, runHHPrecisionComparison)
+}
+
+func runSelectedZipfComparison(t *testing.T, compare windowComparisonRunner) {
+	t.Helper()
 	const windowsPerPhase, insertsPerWindow, support = 16, 100_000, 7_000_000
 	exponents := [...]float64{2, 1.2, 2}
 	phases := []string{"zipf_2", "zipf_1.2", "zipf_2"}
 	t.Logf("STREAM exponents=%v windows_per_phase=%d support=%d", exponents, windowsPerPhase, support)
 	cfg := hhPrecisionConfig{insertsPerWindow: insertsPerWindow, hhThreshold: 250, selfTarget: 0.0005, fixedWidth: 279}
-	runHHPrecisionComparison(t, cfg, []int64{73, 74, 75}, phases, func(seed int64, consume func(string, int)) error {
+	compare(t, cfg, []int64{73, 74, 75}, phases, func(seed int64, consume func(string, int)) error {
 		for window := 0; window < len(exponents)*windowsPerPhase; window++ {
 			phase := window / windowsPerPhase
 			zipf := rand.NewZipf(rand.New(rand.NewSource(seed+int64(window)*1009)), exponents[phase], 1, support-1)
@@ -97,6 +104,11 @@ func TestMawiHHPrecisionComparison(t *testing.T) {
 	if os.Getenv("RUN_MAWI_HH_PRECISION_COMPARE") != "1" {
 		t.Skip("set RUN_MAWI_HH_PRECISION_COMPARE=1 to run the selected MAWI experiment")
 	}
+	runSelectedMawiComparison(t, runHHPrecisionComparison)
+}
+
+func runSelectedMawiComparison(t *testing.T, compare windowComparisonRunner) {
+	t.Helper()
 	// go test executes this package from tests/. Relative overrides are
 	// interpreted from the repository root, like the documented default.
 	path := os.Getenv("HH_PRECISION_TRACE_KEYS")
@@ -109,7 +121,7 @@ func TestMawiHHPrecisionComparison(t *testing.T) {
 	const keys = 11_100_000
 	t.Logf("STREAM dataset=packet_trace trace=%s keys=%d order=original", path, keys)
 	cfg := hhPrecisionConfig{insertsPerWindow: 50_000, hhThreshold: 20, selfTarget: 0.00008, fixedWidth: 2130}
-	runHHPrecisionComparison(t, cfg, []int64{0}, []string{"trace"}, func(_ int64, consume func(string, int)) error {
+	compare(t, cfg, []int64{0}, []string{"trace"}, func(_ int64, consume func(string, int)) error {
 		return readSelectedTrace(path, keys, func(key string) { consume(key, 0) })
 	})
 }

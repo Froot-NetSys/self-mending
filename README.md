@@ -40,3 +40,13 @@ opt-in; ordinary `go test` runs do not load packet traces or rerun them.
 See [the reproduction instructions](docs/window-adaptation-experiments.md) for
 parameters, data preparation, commands, and plotting. The two selected result
 logs are included; raw packet data and generated figures are ignored.
+
+Two additional opt-in tests reuse these workloads to compare self-mending with
+a fixed CMS on the ground-truth counterpart of the relative controller signal.
+After each insertion, the test records the inserted key's actual count error,
+divided by the number of insertions processed so far. At window end it averages
+these observations, with a secondary view restricted to the twenty most frequent
+keys. Both datasets use the existing relative controller and the same evaluation
+and controller target; exact frequencies are used only for external evaluation.
+Run them with `RUN_WINDOW_ERROR_COMPARE=1`; the reproduction guide includes
+their error definition, commands, and results.

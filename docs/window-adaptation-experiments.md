@@ -117,3 +117,97 @@ pdftoppm -png -singlefile -r 240 ($mawiPlot + '.pdf') $mawiPlot
 ```
 
 Generated PDFs and PNGs are ignored and are not part of the branch.
+
+## Self-mending versus fixed CMS: controller-matched relative error
+
+`TestZipfWindowErrorComparison` and `TestMawiWindowErrorComparison` reuse the
+selected streams, windows, seeds, targets, and counter limits. Both use the
+existing relative unseen-error controller: target 0.0005 for Zipf and 0.00008
+for MAWI. No EWMA or conversion of the target to count units is used.
+
+The primary evaluation measures the ground-truth counterpart of this signal.
+Let `key_t` be the key of insertion `t` within a window. Immediately after that
+insertion, let `estimate_t(key_t)` be its estimate and `count_t(key_t)` its exact
+prefix frequency. The test accumulates the actual relative errors and reports
+their average at window end:
+
+```text
+R = (1/N) * sum_t(abs(estimate_t(key_t) - count_t(key_t)) / t)
+```
+
+Each insertion contributes once, including repeated occurrences of a key.
+Normalization uses the prefix insertion count `t`, exactly as for the
+controller's unseen-error samples. Weighting per-sub-sketch actual averages
+by their insertion fractions gives this same global average. Thus the
+controller's signal estimates the statistic used for evaluation; it need not
+equal its ground truth. This reuses the actual-error accumulator from the
+self-measurement accuracy tests. It is not conventional per-key relative
+error divided by true frequency, and cannot be recovered by querying only
+the finished sketch.
+
+The secondary top-20 view selects the twenty keys with the highest exact
+window frequencies, breaking ties lexicographically. It averages the same
+recorded `error_t / t` observations over insertions of those keys only. The
+normalization `t` still counts every insertion in the window; the outer
+average counts only occurrences of selected keys. It is a conditional view,
+not an objective separately controlled by the controller. The all-insertion
+and top-20 views use the same sketches and allocation. Exact frequencies and
+per-key error accumulators belong to the external evaluator and never feed
+the controller or count toward either method's storage.
+
+A window meets the target when `R <= 1.05 * target`. Results include mean error,
+mean absolute distance from the target, target adherence, and mean counters,
+with equal weight per window observation. The fixed CMS has 1,395 counters for
+Zipf and 10,650 for MAWI, matching self-mending's observed mean rounded to the
+nearest multiple of five. Each run verifies the match.
+
+| Dataset / view | Self-mending within target | Fixed CMS within target | Mean counters, self / fixed |
+| --- | --- | --- | --- |
+| Zipf, all insertions | 141/144 | 96/144 | 1,395.6 / 1,395 |
+| Zipf, top-20 occurrences | 141/144 | 96/144 | 1,395.6 / 1,395 |
+| MAWI, all insertions | 181/222 | 151/222 | 10,650.5 / 10,650 |
+| MAWI, top-20 occurrences | 171/222 | 150/222 | 10,650.5 / 10,650 |
+
+```powershell
+$env:RUN_WINDOW_ERROR_COMPARE = '1'
+go test ./tests -run '^TestZipfWindowErrorComparison$' -count=1 -v -timeout 10m |
+    Tee-Object -FilePath figures/zipf_window_error_results.txt
+go test ./tests -run '^TestMawiWindowErrorComparison$' -count=1 -v -timeout 10m |
+    Tee-Object -FilePath figures/mawi_window_error_results.txt
+Remove-Item Env:RUN_WINDOW_ERROR_COMPARE
+```
+
+The same MAWI input path and `HH_PRECISION_TRACE_KEYS` override apply. The two
+result logs include both query groups. Their overall summaries are recorded
+under `window_error_evaluation` in `figures/selected_experiments.json`, with
+`results` for all insertions and `heavy_results` for top-20 occurrences. This key
+selection does not change the frequency thresholds in the separate SCREAM
+precision experiments.
+
+Generate the combined figures using the existing ReportLab dependency:
+
+```powershell
+python figures/plot_window_error.py --log figures/zipf_window_error_results.txt
+python figures/plot_window_error.py --log figures/mawi_window_error_results.txt
+```
+
+The PDFs under `output/pdf/` use the same palette, fonts, column width, phase
+shading, and lower memory panel as the SCREAM figures. Color identifies the
+method; solid lines identify all insertions, and dashed lines with open markers
+identify occurrences of the top twenty keys. Memory is shared by both views
+because evaluation does not affect allocation. The lower panel reports that shared counter budget
+and separate adherence counts for both groups.
+Zipf curves average the three seeds at each window position; adherence counts
+refer to all 144 individual seed-window observations. MAWI has 222 observations.
+Render PNGs with the same `pdftoppm` command shown above, using the generated
+PDF's filename as the output stem.
+
+### Superseded final-query exploration
+
+Earlier versions queried the finished sketch once per distinct key and divided
+the mean error by the final window length. That is a different statistic from
+the relative controller's historical, insertion-weighted signal. The previous
+MAWI feedback sweep is retained under `superseded_final_query_sensitivity` in
+the manifest, explicitly marked as using that old metric. Its results and EWMA
+selection are not used in the corrected experiments or figures. The separate
+SCREAM precision comparison is unchanged.

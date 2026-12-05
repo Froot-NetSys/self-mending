@@ -163,5 +163,377 @@
     "test_runner": "tests/window_adaptation_comparison_test.go",
     "trace_extractor": "utils/pcapkeys.go",
     "instructions": "See docs/window-adaptation-experiments.md."
+  },
+  "window_error_evaluation": {
+    "metric": "Mean over insertions of the inserted key error immediately after insertion, divided by the window prefix insertion count at that observation.",
+    "tolerance": 0.05,
+    "success": "window_error <= 1.05 * target",
+    "environment": {
+      "RUN_WINDOW_ERROR_COMPARE": "1"
+    },
+    "controller_signal": "Existing insertion-weighted average relative unseen-error feedback for both datasets; target identical to the primary GT evaluation target.",
+    "zipf_2_1p2_2": {
+      "target": 0.0005,
+      "test": "TestZipfWindowErrorComparison",
+      "log": "figures/zipf_window_error_results.txt",
+      "results": {
+        "self_mending": {
+          "mean_error": 0.00015974367550288435,
+          "mean_abs_gap": 0.0004071608933761537,
+          "mean_cells": 1395.5555555555557,
+          "within": 141,
+          "windows": 144
+        },
+        "fixed_cms": {
+          "mean_error": 0.0002608512534480704,
+          "mean_abs_gap": 0.0004263605748848376,
+          "mean_cells": 1395.0,
+          "within": 96,
+          "windows": 144
+        }
+      },
+      "heavy_results": {
+        "self_mending": {
+          "mean_error": 0.0001473237040690671,
+          "mean_abs_gap": 0.0004130565959315204,
+          "mean_cells": 1395.5555555555557,
+          "within": 141,
+          "windows": 144
+        },
+        "fixed_cms": {
+          "mean_error": 0.0002491644118191033,
+          "mean_abs_gap": 0.0004147341218666853,
+          "mean_cells": 1395.0,
+          "within": 96,
+          "windows": 144
+        }
+      },
+      "plots": [
+        "output/pdf/zipf_2p0_1p2_2p0_16_windows_relative_error_all_and_top20_target_0p0005.pdf",
+        "output/pdf/zipf_2p0_1p2_2p0_16_windows_relative_error_all_and_top20_target_0p0005.png"
+      ],
+      "plot_arguments": [
+        "figures/plot_window_error.py",
+        "--log",
+        "figures/zipf_window_error_results.txt"
+      ],
+      "heavy_top_k": 20,
+      "feedback": "relative",
+      "feedback_target": 0.0005,
+      "feedback_target_units": "stream-prefix-normalized error",
+      "fixed_total_counters": 1395
+    },
+    "mawi_centered11p1m": {
+      "target": 8e-05,
+      "test": "TestMawiWindowErrorComparison",
+      "log": "figures/mawi_window_error_results.txt",
+      "results": {
+        "self_mending": {
+          "mean_error": 6.76551659698579e-05,
+          "mean_abs_gap": 2.2755633037602526e-05,
+          "mean_cells": 10650.522522522522,
+          "within": 181,
+          "windows": 222
+        },
+        "fixed_cms": {
+          "mean_error": 7.044713344244583e-05,
+          "mean_abs_gap": 2.7312684343251906e-05,
+          "mean_cells": 10650.0,
+          "within": 151,
+          "windows": 222
+        }
+      },
+      "heavy_results": {
+        "self_mending": {
+          "mean_error": 6.758693792591772e-05,
+          "mean_abs_gap": 2.5743800321212724e-05,
+          "mean_cells": 10650.522522522522,
+          "within": 171,
+          "windows": 222
+        },
+        "fixed_cms": {
+          "mean_error": 7.138997483082044e-05,
+          "mean_abs_gap": 2.9604404866600155e-05,
+          "mean_cells": 10650.0,
+          "within": 150,
+          "windows": 222
+        }
+      },
+      "plots": [
+        "output/pdf/mawi_20200101_centered11p1m_relative_error_all_and_top20_target_0p00008.pdf",
+        "output/pdf/mawi_20200101_centered11p1m_relative_error_all_and_top20_target_0p00008.png"
+      ],
+      "plot_arguments": [
+        "figures/plot_window_error.py",
+        "--log",
+        "figures/mawi_window_error_results.txt"
+      ],
+      "heavy_top_k": 20,
+      "feedback": "relative",
+      "feedback_target": 8e-05,
+      "feedback_target_units": "stream-prefix-normalized error",
+      "fixed_total_counters": 10650
+    },
+    "query_groups": {
+      "all": "All insertions, including repeated occurrences. Primary GT counterpart of the relative controller signal.",
+      "heavy": "Secondary conditional view: occurrences of the top 20 exact-frequency window keys, with the same prefix normalization; ties broken lexicographically."
+    },
+    "formula": "R = (1/N) * sum_{t=1..N} abs(estimate_t(key_t) - count_t(key_t)) / t",
+    "ground_truth_timing": "Actual error is accumulated after every insertion using exact prefix counts; the aggregate is reported at window end. Evaluation state never feeds the controller.",
+    "superseded_final_query_sensitivity": {
+      "trace": "tmp/mawi-search/mawi-20200101-centered11p1m-keys.txt",
+      "evaluation_target": 8e-05,
+      "baseline": {
+        "feedback": "relative",
+        "inserts_per_window": 50000,
+        "fixed_counters": 10650,
+        "groups": {
+          "all": {
+            "self_mending": {
+              "mean_error": 9.723044861205319e-05,
+              "mean_abs_gap": 2.3452613404783475e-05,
+              "mean_cells": 10650.522522522522,
+              "within": 74,
+              "windows": 222
+            },
+            "fixed_cms": {
+              "mean_error": 0.00010296863654244044,
+              "mean_abs_gap": 3.6191638803115365e-05,
+              "mean_cells": 10650.0,
+              "within": 73,
+              "windows": 222
+            }
+          },
+          "heavy": {
+            "self_mending": {
+              "mean_error": 9.631981981981982e-05,
+              "mean_abs_gap": 2.4364864864864864e-05,
+              "mean_cells": 10650.522522522522,
+              "within": 82,
+              "windows": 222
+            },
+            "fixed_cms": {
+              "mean_error": 0.0001032027027027027,
+              "mean_abs_gap": 3.7229729729729726e-05,
+              "mean_cells": 10650.0,
+              "within": 73,
+              "windows": 222
+            }
+          }
+        }
+      },
+      "trials": [
+        {
+          "name": "relative_margin_080",
+          "inserts_per_window": 50000,
+          "feedback": "relative",
+          "feedback_scale": 0.8,
+          "fixed_counters": 12105,
+          "groups": {
+            "all": {
+              "self_mending": {
+                "mean_error": 8.154800256541801e-05,
+                "mean_abs_gap": 1.6289003788507366e-05,
+                "mean_cells": 12105.801801801801,
+                "within": 139,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 8.673363560550766e-05,
+                "mean_abs_gap": 2.745003696268636e-05,
+                "mean_cells": 12105.0,
+                "within": 108,
+                "windows": 222
+              }
+            },
+            "heavy": {
+              "self_mending": {
+                "mean_error": 8.143243243243243e-05,
+                "mean_abs_gap": 1.793693693693694e-05,
+                "mean_cells": 12105.801801801801,
+                "within": 138,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 8.686936936936937e-05,
+                "mean_abs_gap": 2.866216216216216e-05,
+                "mean_cells": 12105.0,
+                "within": 108,
+                "windows": 222
+              }
+            }
+          }
+        },
+        {
+          "name": "relative_margin_070",
+          "inserts_per_window": 50000,
+          "feedback": "relative",
+          "feedback_scale": 0.7,
+          "fixed_counters": 13235,
+          "groups": {
+            "all": {
+              "self_mending": {
+                "mean_error": 7.1590817335113e-05,
+                "mean_abs_gap": 1.6878367828432494e-05,
+                "mean_cells": 13235.891891891892,
+                "within": 180,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 7.678469272811677e-05,
+                "mean_abs_gap": 2.4427863878534322e-05,
+                "mean_cells": 13235.0,
+                "within": 134,
+                "windows": 222
+              }
+            },
+            "heavy": {
+              "self_mending": {
+                "mean_error": 7.167117117117118e-05,
+                "mean_abs_gap": 1.788738738738739e-05,
+                "mean_cells": 13235.891891891892,
+                "within": 179,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 7.639189189189188e-05,
+                "mean_abs_gap": 2.5373873873873874e-05,
+                "mean_cells": 13235.0,
+                "within": 133,
+                "windows": 222
+              }
+            }
+          }
+        },
+        {
+          "name": "ewma",
+          "inserts_per_window": 50000,
+          "feedback": "ewma",
+          "feedback_scale": 1.0,
+          "fixed_counters": 13605,
+          "groups": {
+            "all": {
+              "self_mending": {
+                "mean_error": 6.983693122655241e-05,
+                "mean_abs_gap": 1.7538862455182673e-05,
+                "mean_cells": 13607.207207207208,
+                "within": 190,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 7.389471208902787e-05,
+                "mean_abs_gap": 2.398595305673461e-05,
+                "mean_cells": 13605.0,
+                "within": 146,
+                "windows": 222
+              }
+            },
+            "heavy": {
+              "self_mending": {
+                "mean_error": 7.007657657657657e-05,
+                "mean_abs_gap": 1.8481981981981984e-05,
+                "mean_cells": 13607.207207207208,
+                "within": 182,
+                "windows": 222
+              },
+              "fixed_cms": {
+                "mean_error": 7.367117117117118e-05,
+                "mean_abs_gap": 2.5283783783783784e-05,
+                "mean_cells": 13605.0,
+                "within": 141,
+                "windows": 222
+              }
+            }
+          }
+        },
+        {
+          "name": "relative_n25000",
+          "inserts_per_window": 25000,
+          "feedback": "relative",
+          "feedback_scale": 1.0,
+          "fixed_counters": 8400,
+          "groups": {
+            "all": {
+              "self_mending": {
+                "mean_error": 0.00010901972634347572,
+                "mean_abs_gap": 3.351539902606445e-05,
+                "mean_cells": 8398.990990990991,
+                "within": 68,
+                "windows": 444
+              },
+              "fixed_cms": {
+                "mean_error": 0.00011335102129391287,
+                "mean_abs_gap": 4.6968358746456825e-05,
+                "mean_cells": 8400.0,
+                "within": 125,
+                "windows": 444
+              }
+            },
+            "heavy": {
+              "self_mending": {
+                "mean_error": 0.00010800000000000001,
+                "mean_abs_gap": 3.389189189189189e-05,
+                "mean_cells": 8398.990990990991,
+                "within": 98,
+                "windows": 444
+              },
+              "fixed_cms": {
+                "mean_error": 0.00011322072072072072,
+                "mean_abs_gap": 4.776126126126126e-05,
+                "mean_cells": 8400.0,
+                "within": 133,
+                "windows": 444
+              }
+            }
+          }
+        },
+        {
+          "name": "relative_n100000",
+          "inserts_per_window": 100000,
+          "feedback": "relative",
+          "feedback_scale": 1.0,
+          "fixed_counters": 12565,
+          "groups": {
+            "all": {
+              "self_mending": {
+                "mean_error": 9.168612255074217e-05,
+                "mean_abs_gap": 2.1401621016209798e-05,
+                "mean_cells": 12564.756756756757,
+                "within": 49,
+                "windows": 111
+              },
+              "fixed_cms": {
+                "mean_error": 9.856740764012873e-05,
+                "mean_abs_gap": 3.088495977641312e-05,
+                "mean_cells": 12565.0,
+                "within": 37,
+                "windows": 111
+              }
+            },
+            "heavy": {
+              "self_mending": {
+                "mean_error": 9.154954954954956e-05,
+                "mean_abs_gap": 2.0738738738738737e-05,
+                "mean_cells": 12564.756756756757,
+                "within": 52,
+                "windows": 111
+              },
+              "fixed_cms": {
+                "mean_error": 9.877927927927928e-05,
+                "mean_abs_gap": 3.168018018018018e-05,
+                "mean_cells": 12565.0,
+                "within": 37,
+                "windows": 111
+              }
+            }
+          }
+        }
+      ],
+      "selected": "ewma",
+      "selection_reason": "Highest target adherence among tested feedback/window settings without an added feedback safety factor.",
+      "selection_scope": "Exploratory selection on this trace and hash seed; not held-out validation.",
+      "status": "Superseded exploration of a different final-query metric; not used in the current matched experiments.",
+      "evaluation_metric": "Equal-weight mean final count error across distinct queried keys, divided by full window length."
+    }
   }
 }

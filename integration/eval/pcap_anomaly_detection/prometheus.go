@@ -148,23 +148,12 @@ type PrometheusTopK struct {
 	Bytes    float64
 }
 
-func QueryPrometheusTopK(ctx context.Context, baseURL, metric string, k int, at time.Time, lookback time.Duration) ([]PrometheusTopK, time.Duration, error) {
-	answer, latency, err := QueryPrometheusTopKAnswer(ctx, baseURL, metric, k, at, lookback)
-	return answer.TopK, latency, err
-}
-
 // PrometheusTopKAnswer is one canonical-query response: the ranked groups plus
 // the response's annotations. The patched engine reports a sketch-cache answer
 // in Infos; Warnings carries both engine and sketch-cache warnings.
 type PrometheusTopKAnswer struct {
 	TopK            []PrometheusTopK
 	Infos, Warnings []string
-}
-
-// QueryPrometheusTopKAnswer runs the canonical query and keeps the response's
-// infos and warnings next to the result.
-func QueryPrometheusTopKAnswer(ctx context.Context, baseURL, metric string, k int, at time.Time, lookback time.Duration) (PrometheusTopKAnswer, time.Duration, error) {
-	return QueryPrometheusVector(ctx, baseURL, fmt.Sprintf("topk(%d, sum by (src_ip) (sum_over_time(%s[%s])))", k, metric, prometheusDuration(lookback)), "src_ip", at)
 }
 
 // ThresholdQuery is the threshold heavy-hitter query (P6): every key

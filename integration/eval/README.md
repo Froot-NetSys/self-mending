@@ -425,6 +425,7 @@ eval/
 ├── pcap_anomaly_detection/  pcap and cache-trace readers, exact oracle, Prometheus remote-write and queries used by e2e
 ├── cmd/
 │   ├── e2e/            live runs in patched Prometheus
-│   └── e2e-calibrate/  offline replays (fixed CMS and CMS-MeND configs)
+│   ├── e2e-calibrate/  offline replays (fixed CMS and CMS-MeND configs)
+│   └── synth-shift/    the synthetic traces S1 (step) and S2 (ramp)
 └── paper-e2e/ the paper figures, data and scripts
 ```

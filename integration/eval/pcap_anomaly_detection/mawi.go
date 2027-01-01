@@ -72,14 +72,6 @@ func ReadMAWI(path string, start, end time.Time, visit func(Event) error) error 
 	}
 }
 
-func sourceIP(data []byte, link layers.LinkType) net.IP {
-	e, ok := packetFlow(data, link)
-	if !ok {
-		return nil
-	}
-	return net.ParseIP(e.SourceIP)
-}
-
 func packetFlow(data []byte, link layers.LinkType) (Event, bool) {
 	// MAWI samplepoint-F is truncated Ethernet. Avoid constructing a full lazy
 	// packet: large IP total-length fields with only a 96-byte snaplen make the

@@ -63,11 +63,3 @@ func (m hhMetric) delta(value float64) float64 {
 	}
 	return value
 }
-
-// monotone reports whether a key's estimate under this accumulator can only
-// grow as a window ingests samples -- the admission argument a bounded
-// min-heap needs, since a key evicted while small must be re-admissible
-// later at its true score. Insertion counts always grow; value mass only for
-// non-negative samples, which is also the condition for Count-Min's
-// one-sided error bound.
-func (m hhMetric) monotone(negatives uint64) bool { return m == hhCount || negatives == 0 }

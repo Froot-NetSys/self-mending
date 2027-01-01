@@ -1,0 +1,71 @@
+name: Prometheus integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths: ['integration/**', '*.go', 'go.mod', 'go.sum', '.github/workflows/integration.yml']
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integration
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: integration/go.mod
+          cache: true
+          # Key the cache on every module this job builds. Keyed on the root
+          # go.sum alone, the key matches main's cache, so the patched
+          # Prometheus build is never saved and recompiles on every run.
+          cache-dependency-path: |
+            integration/go.sum
+            integration/sketchcache/go.sum
+            integration/prometheus/go.sum
+
+      # The prometheus submodule checks out a clean upstream tag; the
+      # topk_over_time patch is staged onto its working tree here rather
+      # than committed to the submodule itself. See prometheus-patch/ and
+      # restore_prometheus_patches.sh.
+      - name: Apply prometheus patch
+        run: ./restore_prometheus_patches.sh
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build
+        run: go build ./...
+
+      # sketchcache is its own module, so the root `./...` above skips it.
+      - name: Test sketchcache
+        working-directory: integration/sketchcache
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      # The overlays only compile once staged onto the submodule, so the
+      # root steps above never see prometheus-patch/. Build the patched
+      # binary and run every test the overlay adds to promql/ (selected by
+      # name from prometheus-patch/promql/*_test.go, so new tests are picked
+      # up), plus the storage, parser and annotations packages it patches.
+      # The rest of the upstream promql suite is left out: it takes about
+      # 10 minutes.
+      - name: Build and test patched Prometheus
+        working-directory: integration/prometheus
+        run: |
+          go build ./cmd/prometheus
+          tests="$(grep -ho '^func Test[A-Za-z0-9_]*' ../prometheus-patch/promql/*_test.go | cut -c6- | sort -u | paste -sd'|')"
+          go test -run "^(${tests})\$" ./promql/
+          go test ./storage/ ./promql/parser/ ./util/annotations/
+

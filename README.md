@@ -14,6 +14,13 @@ reports its exact logical size. For window stats, `Cells` is exact and `Col` is
 the rounded-up average width across rows. Aligned windows also reject an invalid
 width returned by an adaptation policy.
 
+## Prometheus integration and paper evaluation
+
+[`integration/`](integration/) embeds these sketches in Prometheus as an
+in-process sketch cache, and holds the paper's end-to-end evaluation in
+Prometheus ([`integration/eval/paper-e2e`](integration/eval/paper-e2e/README.md)).
+It is a separate Go module that builds against this checkout of the library.
+
 ## Window controllers
 
 With aligned hashing, set one of these `TumblingConfig` options and leave `Adapt`

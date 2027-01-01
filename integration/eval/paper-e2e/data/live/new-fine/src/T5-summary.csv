@@ -1,0 +1,17 @@
+arm,range,queries,bytes_per_window,true_key_err_mean,true_key_err_p95,over_T,scored,precision,recall,p50_ms,p99_ms,preload_samples_per_second
+cms_start_thr,1m0s,58,14080,0.1192,0.2511,30,58,0.418,1.000,29.0,329.4,
+cms_safe_thr,1m0s,58,37120,0.0241,0.0458,1,58,0.878,1.000,2.9,17.6,
+cms_start_thr,5m0s,55,14080,0.1665,0.3135,40,55,0.304,1.000,56.3,627.2,
+cms_safe_thr,5m0s,55,37120,0.0349,0.0664,17,55,0.813,1.000,4.2,14.3,
+cms_start_thr,10m0s,50,14080,0.2017,0.3356,42,50,0.180,1.000,144.9,1696.0,
+cms_safe_thr,10m0s,50,37120,0.0430,0.0714,24,50,0.754,1.000,5.1,20.1,
+cms_start_thr,30m0s,30,14080,0.2996,0.3645,30,30,0.003,1.000,500.4,1251.0,
+cms_safe_thr,30m0s,30,37120,0.0636,0.0793,28,30,0.576,1.000,11.1,27.3,
+exact,preload,,,,,,,,,,,327502
+cms_start_thr,preload,,,,,,,,,,,296830
+cms_safe_thr,preload,,,,,,,,,,,289724
+self_mending_ewma_thr,1m0s,58,31125,0.0317,0.0508,3,58,0.748,1.000,3.8,16.5,
+self_mending_ewma_thr,5m0s,55,30588,0.0473,0.0910,28,55,0.618,1.000,6.0,17.0,
+self_mending_ewma_thr,10m0s,50,30055,0.0577,0.0940,31,50,0.527,1.000,8.4,21.8,
+self_mending_ewma_thr,30m0s,30,32327,0.0907,0.1097,30,30,0.377,1.000,17.5,30.0,
+self_mending_ewma_thr,preload,,,,,,,,,,,303550

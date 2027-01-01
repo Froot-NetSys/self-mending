@@ -1,0 +1,337 @@
+% End-to-end evaluation. Figures and tables: eval/paper-e2e (README.md, scripts/make_all.sh).
+% Main figures: new controller (aligned EWMA, shrink hold 6, growth cap 2, jump 4, jump exponent 0.5), T = 3%,
+% thresholds selected on the 2^(1/8) grid (data key new-fine).
+% The same figures for T = 1-5% are in figures/new-fine-controller/T{1..5}/. Numbers: results/controller-compare-fine.md
+% (old vs new controller), results/oracle.md (per-window oracle).
+% \eTwoEFigDir: path from the main document to the figures/new-fine-controller directory.
+\providecommand{\eTwoEFigDir}{../figures/new-fine-controller}
+
+\subsection{End-to-End Evaluation}
+\label{sec:eval-e2e}
+
+We integrate \cmsAdj into Prometheus as a sketch cache that answers
+heavy-hitter queries over time windows, and compare it with fixed-size
+CMS baselines under the same accuracy target on real and synthetic
+workloads whose distribution changes over time.
+
+\noindent\textbf{Query.}
+The cache answers threshold heavy hitters as an additional pattern:
+
+\textbf{(P6) Heavy hitters above a threshold.}
+\texttt{sum by (G) (sum\_over\_time(m[W])) > $\theta_W$} returns every
+label group whose total over the last $W$ exceeds $\theta_W$, e.g., the
+sources that sent more than $\theta_W$ bytes in the last 10 minutes.
+Each sample inserts its value into the shared sketch as in P1. Each
+1-minute window keeps as candidates the keys whose running estimate
+reached $\theta_{1m}$; a query merges the windows that $W$ covers,
+estimates every candidate, and returns those above
+$\theta_W = \theta_{1m}\cdot W/1\,\text{min}$. A key above $\theta_W$
+must exceed $\theta_{1m}$ in at least one covered window, and a CMS never
+underestimates, so the candidate set is complete as long as a key is
+admitted in the window where it crosses $\theta_{1m}$. We issue P6 with
+$W\in\{1,5,10,30\}$ minutes at every 1-minute window boundary and set
+$\theta_{1m}$ so that a 1-minute window holds on average $100$ heavy
+hitters.
+
+\noindent\textbf{Workloads.}
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{DITL}: the MAWI DITL capture of 2026-04-08 at samplepoint
+F, a trans-Pacific transit link~\cite{mawi-ditl-2026}. We splice four
+15-minute captures (07:00, 09:00, 14:45, 05:30 local time), turn each
+packet into a sample of \texttt{network\_flow\_bytes\_observed\{src\_ip\}}
+valued by its wire length, and query heavy senders
+($\theta_{1m}=15.1$\,MB; about $510$K sources per minute; the window load
+varies by $4.7\times$).
+\item \textbf{Twitter}: $14$ hours ($80$M requests) of the Twitter
+in-memory cache trace, cluster 49~\cite{twitter-cache-osdi20}, with a
+quiet dip, a burst, and a phase in which the load switches on and off
+every $7$ minutes. Each request adds its key and value size to
+\texttt{cache\_request\_bytes\{key\}} ($\theta_{1m}=1.15$\,MB; $12$--$50$K
+keys per minute; the window load varies by $36.6\times$).
+\item \textbf{Synthetic}: two 2-hour traces in the same format. Every
+request draws its key from one Zipf distribution ($s=0.9$) whose request
+rate grows from $60$K to $600$K requests per minute with a load
+multiplier from $1$ to $10$, and whose key universe grows geometrically
+with the load from $2{,}000$ to $20$M keys; value sizes are fixed per
+key. \emph{S1 (step)}: light for 45 minutes, a 30-minute heavy phase, then
+light again. \emph{S2 (ramp)}: light for 20 minutes, then geometric growth
+to the peak at minute 120. The collision mass of the tail grows about
+$19\times$, while the number of heavy hitters per window changes much
+less ($58$--$204$)
+($\theta_{1m}=127$\,kB for S1 and $134$\,kB for S2).
+\end{itemize}
+
+\noindent\textbf{Accuracy target and baselines.}
+The error of a 1-minute answer is the mean relative error of the true
+heavy hitters against an exact oracle. A configuration \emph{meets} a
+target $T$ if at most $5\%$ of the 1-minute windows exceed $T$ (on
+DITL the first window after each splice is not counted). We use
+$T\in\{1,2,3,4,5\}\%$, with $T=3\%$ in the figures. Memory is the
+sketch size per 1-minute window. We compare:
+\begin{itemize}[leftmargin=*,nosep]
+\item \textbf{CMS, worst case}: the smallest fixed width from which all
+wider widths meet $T$ over the whole trace. It requires knowing the
+peak load in advance, so it is an optimistic baseline.
+\item \textbf{CMS, sized at start}: the narrowest fixed width
+that meets $T$ on the first 10\% of the trace only, i.e., sized at
+deployment before the load changes.
+\item \textbf{\cmsAdjNoSp}: four sub-sketches, one width per window,
+driven by the EWMA of the unseen error. We pick the cheapest error
+threshold $\tau$ (with a minimum width of $0$ or $1024$ columns) that
+meets $T$, searching $\tau$ in steps of $2^{1/8}$ (about $9\%$). To keep the width stable under fast load swings, the
+controller shrinks only after $6$ consecutive windows below the shrink
+threshold and grows by at most $2\times$ per window. When a window's
+error exceeds $4\tau$, the controller instead grows in one step to the
+first width with at least $\sqrt{\text{error}/\tau}$ times the current
+counters, ignoring the $2\times$ cap; below $4\tau$ it behaves as
+before. The same setting is used on all workloads.
+\end{itemize}
+All sketches use the same hashing, depth, counters and candidate
+mechanism. We select configurations by replaying each trace offline and
+then run them live in Prometheus. The fixed CMS is deterministic. The
+error of \cmsAdj varies slightly between replays, because the order in
+which concurrent writers insert samples changes the sketch's widths
+from window to window; we therefore replay every \cmsAdj configuration
+five times, require the \emph{median} number of windows over $T$ to be
+within the $5\%$ budget, and take the median memory as its cost; among
+configurations whose cost is equal (within $0.1\%$), we take the one with
+the fewest windows over $T$. On Twitter at $T=1\%$ we use one grid step
+below the selected threshold ($\tau=8724$ instead of $9514$, $0.80$
+instead of $0.78\times$ the worst-case memory), because the selected one
+exceeded the live budget in two live runs.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{\eTwoEFigDir/T3/e2e_overtime.pdf}
+\caption{Accuracy and memory over time, $W=1$\,min, $T=3\%$ (dashed).
+Top: mean relative error of the true heavy hitters (log scale; a value
+at the bottom of the axis is zero error). Bottom: sketch memory per
+1-minute window. \cmsAdj shows the replay whose number of windows over
+$T$ is the median of five; the dashed orange line is its mean memory per
+window, labeled as a multiple of the worst-case CMS. DITL: vertical lines mark the splices.
+Twitter: beige, the quiet dip (few or no heavy keys, no error defined);
+grey, the on/off phase. S1: grey, the heavy phase. For readability, we
+smooth DITL and Twitter using centered moving averages of 3 and 30
+windows, respectively; the synthetic traces are not smoothed.}
+\label{fig:e2e-overtime}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Memory per 1-minute window needed to meet $T$: the worst-case
+CMS at $T=3\%$, and \cmsAdj as a ratio to the worst-case CMS of the same
+$T$, with the controller without the one-step growth in parentheses.
+Oracle: every window at the narrowest fixed width that meets $T$ in that
+window, with the $5\%$ budget spent on the costliest windows (range over
+$T=1$--$5\%$; it needs each window's load in advance).
+Last column: windows over $T=3\%$ for the CMS sized at start.}
+\label{tab:e2e-equal-t}
+\small
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{l|r|rrrrr|r|r}
+\toprule
+ & CMS & \multicolumn{5}{c|}{\cmsAdj / CMS, worst case} & oracle & sized \\
+workload & $T$=3\% & 1\% & 2\% & 3\% & 4\% & 5\% & 1--5\% & at start \\
+\midrule
+DITL    & 50\,kB   & .74 (.74) & .82 (.80) & .76 (.77) & .76 (.75) & .82 (.76) & .52--.56 & 32/56 \\
+Twitter & 696\,kB  & .80 (.80) & .72 (.70) & .70 (.70) & .68 (.67) & .70 (.70) & .38--.41 & 375/839 \\
+S1 (step) & 1.40\,MB & \textbf{.44} (1.05) & \textbf{.25} (.39) & \textbf{.30} (.43) & .25 (.24) & .30 (.26) & .21--.23 & 34/119 \\
+S2 (ramp) & 1.11\,MB & .41 (.41) & .36 (.36) & .35 (.35) & .33 (.33) & .34 (.34) & .25--.29 & 97/119 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Memory at equal accuracy.}
+\Cref{tab:e2e-equal-t} and \Cref{fig:e2e-overtime} show the memory each
+sketch needs to meet $T$. At $T=3\%$, \cmsAdj needs $0.76\times$ and
+$0.70\times$ the memory of the worst-case CMS on DITL and Twitter, and
+$0.30\times$ and $0.35\times$ on S1 and S2; over $T=1$--$5\%$ the ratio is
+$0.68$--$0.82$ on the real traces and $0.25$--$0.44$ on the synthetic
+ones. A per-window oracle that knows each window's load in advance would
+need $0.52$--$0.56\times$ on DITL, $0.38$--$0.41\times$ on Twitter and
+$0.21$--$0.29\times$ on the synthetic traces. The real traces therefore
+save less than the synthetic ones even with perfect knowledge: they spend
+more of their time close to their peak load, while the synthetic traces
+change by an order of magnitude. The CMS sized at start shows the problem \cmsAdj
+addresses: it is accurate at first, then saturates when the load grows,
+exceeding $T$ in $32$ of $56$ DITL windows and in $97$ of $119$ S2
+windows, where its error exceeds $100\%$. The worst-case CMS avoids this
+only by carrying the peak-load width at all times; on S2 it uses
+$27\times$ more memory than needed during the first 20 minutes. \cmsAdj
+instead tracks the load: on S2 it grows from about $40$\,kB to
+$1.6$\,MB per window while its error stays at or below $3.2\%$, and on DITL
+and S1 it shrinks again when the load drops. On Twitter it shrinks in the
+quiet dip, where the load falls to about $0.6$\,GB per minute (from
+$1.6$ before it) and most windows have no key above the threshold: its
+memory there is $0.23\times$ the worst-case CMS.
+
+\noindent\textbf{Damping and catch-up.}
+Without the shrink hold and growth cap, the on/off phase of the Twitter
+trace makes the controller oscillate: it shrinks during each 2--3-minute
+lull, is too narrow when the load returns (relative error up to $64\%$),
+then overshoots to $65{,}536$ columns, $5\times$ the worst-case width,
+and needs about as much memory as the worst-case CMS. The damping keeps
+the width stable in this phase. With the growth cap alone, however, an
+abrupt and persistent load step is costly: on S1 the controller needs
+several windows to double its way up to the heavy phase's width, and at
+the same $\tau$ it leaves 5--7 windows over $T$ at the step onset, at
+least the whole $5\%$ budget of 5 windows. The only configurations that still
+meet $T$ are those with a strict threshold $\tau$, which never exceed
+$T$ elsewhere, and so over-provision every window, the peak included:
+at $T=1\%$ the sketch grows to $4.2\times$ the worst-case width in the
+heavy phase and needs $5\%$ more memory than the worst-case CMS. The
+one-step growth for errors above $4\tau$ catches up in 3 windows over
+$T$ at the same $\tau$, which leaves budget for a looser $\tau$: on S1
+the ratio drops from $1.05$, $0.39$ and $0.43$ to $0.44$, $0.25$ and
+$0.30$ at $T=1$, $2$ and $3\%$, and the peak width from $4.2$, $1.6$ and
+$1.7$ to $1.7$, $0.95$ and $1.1\times$ the worst case. The square root
+of the error ratio keeps the step from overshooting, because an
+overloaded sketch's error grows faster than its load. In the other 17
+of the 20 workload and target combinations, 15 cost the same (within
+$0.02\times$) and 2 cost $0.04$--$0.06\times$ more (DITL and S1 at
+$5\%$), where the faster growth adds memory that the replay rule cannot
+trade for a looser $\tau$. The median number of windows over $T$ is the
+same or lower everywhere except S2 at $1\%$ and $4\%$ (4 to 5 and 1 to
+2, within the budget of 5).
+
+\noindent\textbf{Fast switches limit any reactive controller.}
+Most of \cmsAdj's gap to the per-window oracle on Twitter comes from its
+on/off phase: at $T=3\%$ this phase holds $27\%$ of the windows but
+$57\%$ of the extra memory. In this phase the
+load alternates between about $0.2$ and $5$\,GB per minute with a
+period of $7$ minutes, and each rise to the burst load happens within
+one second. A controller that reacts only to what it has already seen
+can then do one of two things. It can keep the burst width through the
+low periods, which costs memory: with the shrink hold of $6$ windows,
+\cmsAdj spends $1.14\times$ the worst-case CMS in this phase at
+$T=3\%$. Or it can shrink during the low periods and let the first
+window of the next burst exceed $T$. In offline replays (three per
+setting), shortening
+the shrink hold to $0$--$3$ windows puts $48$--$68$ of the $230$
+on/off windows over $T$ at the same $\tau$ (against $4$--$17$ with a
+hold of $6$); the selection must then use a much stricter $\tau$
+everywhere, which raises Twitter's mean memory to $0.98$--$1.11\times$
+the worst-case CMS, and at $T=1\%$ no threshold meets $T$. Growing a
+window during the minute from the byte rate seen so far does not catch
+the switch either: in offline replays it still leaves $18$--$25$ of the
+$230$ on/off windows over $T$, because a switch uses up the narrow
+width's error budget within the first seconds, and the phase keeps
+using $1.0$--$1.2\times$ the worst-case memory. This part of the gap
+comes from the switches being unpredictable at the control period, not
+from parameter tuning; closing it would require knowing when the next
+burst starts.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{\eTwoEFigDir/T3/e2e_tradeoff.pdf}
+\caption{Error-memory tradeoff for $W=1$ and $30$\,min: p95 over the
+1-minute window ends of the mean relative error of the true heavy
+hitters, against memory per 1-minute window, for fixed widths and for
+\cmsAdj over a range of thresholds $\tau$ (minimum width $0$, first of
+the five replays). Dashed: $T=3\%$.}
+\label{fig:e2e-tradeoff}
+\end{figure*}
+
+\noindent\textbf{Accuracy-memory tradeoff.}
+\Cref{fig:e2e-tradeoff} compares the full error-memory curves, without
+the selection rule. At the same p95 error as the target, $3\%$, and
+$W=1$\,min, \cmsAdj needs $0.81\times$ the memory of a fixed CMS on DITL,
+$0.79\times$ on Twitter, and $0.29\times$ and $0.34\times$ on S1 and S2.
+The gain shrinks as $W$ grows, because a long query sums the error of
+light and heavy windows and the heavy windows dominate the sum. At
+$W=30$\,min, where several curves no longer reach $3\%$, we compare at a
+p95 error of $5\%$: \cmsAdj still needs $0.44\times$ on S2, but
+$1.07\times$ on DITL, $1.21\times$ on Twitter and $1.25\times$ on S1
+(at $W=5$\,min: $0.85$, $1.08$, $0.42$ and $0.33\times$ at $3\%$). S1
+shows the cost of an abrupt step most clearly: the windows at the step
+onset are still narrow, and although the median error of \cmsAdj barely
+changes with $W$ ($2.3\%$ at $1$\,min, $2.6\%$ at $10$\,min), its p95
+rises from $2.7\%$ at $W=1$\,min to $23\%$ at $W=10$\,min, when these
+windows enter the sum. Long query windows are thus a weakness of
+per-window sizing: configurations are sized for $1$-minute windows, and
+at $W=30$\,min the p95 error of every sketch exceeds $T$, the worst-case
+CMS included ($6.7\%$, $7.0\%$, $10.5\%$ and $3.8\%$ for \cmsAdj on
+DITL, Twitter, S1 and S2, against $5.0$, $4.9$, $3.4$ and $2.3\%$).
+
+\noindent\textbf{Unseen error reporting.}
+For a single window, the reported unseen error divided by $\theta_W$ is
+a conservative bound on the measured relative error (DITL, $T=3\%$,
+live: $4.6\%$ reported vs.\ $2.1\%$ measured on average). For a multi-window
+query, \cmsAdj reports the sum of the per-window unseen errors, which
+then underestimates the measured error ($4.9\%$ vs.\ $5.8\%$ at
+$W=30$\,min): the unseen error measures the collision mass of an
+average key, whereas the returned keys are, by selection, those that
+collisions pushed above $\theta_W$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{\eTwoEFigDir/T3/e2e_latency.pdf}
+\caption{Live query latency in Prometheus at $T=3\%$. Bars: p50;
+whiskers: p99.}
+\label{fig:e2e-latency}
+\end{figure}
+
+\noindent\textbf{Live results and query latency.}
+We run each configuration once live; the fixed-CMS runs are shared with
+our earlier selection on a coarser threshold grid, since their widths do
+not depend on $\tau$. Every query is answered from the cache with no
+late samples, and the memory of \cmsAdj matches the offline selection
+within $0.01$ on DITL, Twitter and S1 at $T=3\%$ (on S2 it is lower than
+the replay, $0.23$ vs.\ $0.35\times$; the old controller shows the same
+gap). The finer grid picks thresholds whose replays sit closer to the
+$5\%$ budget, and a single live run can land above it. On DITL the
+1-minute queries over $T$ beyond the budget are the first windows after
+a splice, which the selection does not count; without them every run is
+within the budget. Twitter at $1\%$ exceeded it in two runs with the
+selected threshold ($41$ and $40$ of $686$ queries, budget $34$; its
+replays range from $26$ to $43$ windows over $T$); with one grid step
+below it, both runs are at the budget ($34$ and $34$). On S1 at $2\%$ the
+tie-break picks the minimum width of $1024$ columns at the same $\tau$
+and cost, whose replays have $3$ windows over $T$ in every repeat
+instead of $4$--$8$; both live runs have $3$ of $118$ (budget $5$).
+Twitter at $2\%$ exceeds the budget in one of two runs ($40$ and $30$). Recall is $1$ on DITL and the synthetic
+traces. On Twitter, \cmsAdj misses up to $0.7\%$ of the heavy keys at
+$W=1$\,min (recall $0.993$--$1$), because a key that becomes heavy right
+after the sketch shrinks may not be admitted, and at $W=30$\,min every
+sketch, the fixed CMS included, has recall $0.96$--$1$.
+\Cref{fig:e2e-latency} shows the query latency. \cmsAdj answers about
+as fast as the worst-case CMS at $W=1$\,min (p50 $2.3$--$3.4$\,ms
+vs.\ $2.1$--$3.4$\,ms). At $W=5$ and $10$\,min it is within $0.5$\,ms
+except on DITL ($6.9$ vs.\ $5.1$\,ms p50 at $10$\,min), and at
+$W=30$\,min it is $1.5\times$ slower on DITL ($16$ vs.\ $11$\,ms p50),
+because merging sketches of different widths aligns them to a common
+layout (\Cref{sec:eval-merge}); on the other traces it is within
+$0.5$\,ms. On S1 the windows at the step onset, where the sketch is still
+narrow, return many false positives, which sets \cmsAdj's p99
+($0.38$\,s at $W=1$\,min). A looser $\tau$ makes these windows
+narrower: at $T=1\%$ the p99 reaches $0.33$\,s at $W=1$\,min and
+$1.1$\,s at $W=30$\,min, against $6$ and $32$\,ms for the strict
+$\tau$ that the controller without the one-step growth needs at this
+target (which uses $1.05\times$ the worst-case CMS's memory). The
+saturated CMS is far slower, since its candidate sets grow with its
+false positives: up to $13$\,s p50 and $52$\,s p99 on S1 at
+$W=30$\,min.
+
+\noindent\textbf{End-to-end insertion throughput.}
+We also measure insertion throughput during the preload. On the real traces
+\cmsAdj ingests at $0.93$--$1.05\times$ the rate of the worst-case CMS
+over $T=1$--$5\%$, and the no-sketch baseline ingests
+$1.06$--$1.15\times$ faster than any sketch. The preload covers only a
+few minutes of each trace, so these numbers vary by several percent
+between runs. On the synthetic traces the preload holds only about
+$57$K samples (under $0.1$\,s), so their rates are noise and we do not
+compare them.
+
+% --- bib entries to add to references.bib ---
+% @misc{mawi-ditl-2026,
+%   title        = {{MAWI} Working Group Traffic Archive: {DITL} 2026, samplepoint-F, 2026-04-08},
+%   howpublished = {\url{https://mawi.wide.ad.jp/mawi/ditl/ditl2026/}},
+%   year         = {2026}
+% }
+% @inproceedings{twitter-cache-osdi20,
+%   author    = {(the paper's authors)},
+%   title     = {A large scale analysis of hundreds of in-memory cache clusters at {Twitter}},
+%   booktitle = {14th USENIX Symposium on Operating Systems Design and Implementation (OSDI 20)},
+%   pages     = {191--208},
+%   year      = {2020}
+% }

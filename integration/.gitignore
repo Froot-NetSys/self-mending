@@ -1,0 +1,21 @@
+# Binaries
+/bin/
+*.exe
+*.out
+
+# Test / coverage
+*.test
+coverage.out
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Local config overrides
+config.local.yaml
+
+# Python
+__pycache__/
+*.pyc
+/probe/

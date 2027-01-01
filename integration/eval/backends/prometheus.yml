@@ -1,0 +1,13 @@
+# Prometheus for the Figure 2d exact-evaluation measurement.
+#
+# This one scrapes nothing and
+# remote_writes nowhere: the figure2 harness is the only writer (it pushes the
+# synthetic workload in over --web.enable-remote-write-receiver) and the only
+# reader (it queries back over /api/v1/query). Anything Prometheus
+# collected on its own would land in the same TSDB and add series the measured
+# query would have to step past.
+global:
+  scrape_interval: 1h
+  evaluation_interval: 1h
+
+scrape_configs: []

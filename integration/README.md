@@ -352,14 +352,13 @@ overlay directory.
 ```
 sketchcache/            # engine-independent sketch cache (wraps self-mending)
 prometheus-patch/       # overlay onto ./prometheus: read hooks, append mirror, flag
-eval/                   # evaluation harnesses and results (see eval/README.md)
+eval/                   # end-to-end evaluation (see eval/README.md)
 ```
 
 ## Evaluation
 
-See [`eval/README.md`](eval/README.md): the Figure 1 accuracy–memory harness,
-the Figure 2 multi-window query-latency harness, and the MAWI anomaly-detection
-workload.
+See [`eval/README.md`](eval/README.md) for the end-to-end harness and
+[`eval/paper-e2e/`](eval/paper-e2e/README.md) for the paper figures.
 
 ## Roadmap
 

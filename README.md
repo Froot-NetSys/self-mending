@@ -17,10 +17,9 @@ width returned by an adaptation policy.
 ## Prometheus integration and paper evaluation
 
 [`integration/`](integration/) embeds these sketches in Prometheus as an
-in-process sketch cache, and holds the paper's evaluation: the end-to-end
-evaluation in Prometheus ([`integration/eval/paper-e2e`](integration/eval/paper-e2e/README.md))
-and Figures 1 and 2 ([`integration/eval`](integration/eval/README.md)). It is a
-separate Go module that builds against this checkout of the library.
+in-process sketch cache, and holds the paper's end-to-end evaluation in
+Prometheus ([`integration/eval/paper-e2e`](integration/eval/paper-e2e/README.md)).
+It is a separate Go module that builds against this checkout of the library.
 
 ## Window controllers
 

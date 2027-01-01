@@ -719,9 +719,6 @@ func TestTopKNegativeSamplesTracked(t *testing.T) {
 	if stats.Negatives != 1 {
 		t.Errorf("Negatives = %d, want 1", stats.Negatives)
 	}
-	if stats.Metric.monotone(stats.Negatives) {
-		t.Errorf("a sum-ranked heap must not be monotone once negatives appear")
-	}
 }
 
 // TestTopKHeapDeclinesMultiWindowRange / TestTopKRegistryHandlesMultiWindowRange

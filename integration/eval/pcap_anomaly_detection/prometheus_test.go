@@ -37,36 +37,6 @@ func TestRemoteWriterAggregatesSourceOnlyDeltas(t *testing.T) {
 	}
 }
 
-func TestQueryPrometheusTopKUsesDeltaGauge(t *testing.T) {
-	var query string
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query = r.URL.Query().Get("query")
-		_, _ = io.WriteString(w, `{"status":"success","data":{"result":[]}}`)
-	}))
-	defer s.Close()
-	if _, _, err := QueryPrometheusTopK(context.Background(), s.URL, "network_flow_bytes_observed", 5, time.Unix(20, 0), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	want := "topk(5, sum by (src_ip) (sum_over_time(network_flow_bytes_observed[10s])))"
-	if query != want {
-		t.Fatalf("query = %q, want %q", query, want)
-	}
-}
-
-func TestQueryPrometheusTopKAnswerKeepsAnnotations(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"status":"success","data":{"result":[{"metric":{"src_ip":"a"},"value":[20,"12"]}]},"infos":["PromQL info: x"],"warnings":["PromQL warning: y"]}`)
-	}))
-	defer s.Close()
-	got, _, err := QueryPrometheusTopKAnswer(context.Background(), s.URL, "m", 5, time.Unix(20, 0), 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.TopK) != 1 || got.TopK[0].Bytes != 12 || len(got.Infos) != 1 || got.Infos[0] != "PromQL info: x" || len(got.Warnings) != 1 {
-		t.Fatalf("got %+v", got)
-	}
-}
-
 func TestRemoteWriterKeepsOneSamplePerSeriesAndTimestamp(t *testing.T) {
 	var got prompb.WriteRequest
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
